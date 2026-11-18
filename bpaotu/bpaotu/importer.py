@@ -58,6 +58,22 @@ class DataImportError(Exception):
     pass
 
 
+def abundance_insert_batch_size():
+    """Return the configured maximum number of staged rows per insert."""
+    value = os.environ.get("BPAOTU_ABUNDANCE_INSERT_BATCH_SIZE", "500000")
+    try:
+        batch_size = int(value)
+    except ValueError as exc:
+        raise DataImportError(
+            "BPAOTU_ABUNDANCE_INSERT_BATCH_SIZE must be a positive integer"
+        ) from exc
+    if batch_size < 1:
+        raise DataImportError(
+            "BPAOTU_ABUNDANCE_INSERT_BATCH_SIZE must be a positive integer"
+        )
+    return batch_size
+
+
 def try_int(s):
     try:
         return int(s)
@@ -241,7 +257,7 @@ class DataImporter:
         ('store_cond', SampleStorageMethod),
     ])
 
-    def __init__(self, import_base, revision_date, has_sql_context=False, force_fetch=True, manually_build_materialized_view=False):
+    def __init__(self, import_base, revision_date, has_sql_context=False, force_fetch=True, vacuum_analyze=False, manually_build_materialized_view=False):
         # Prevent xlrd from using defusedxml
         # https://stackoverflow.com/a/65131301
         #
@@ -265,6 +281,7 @@ class DataImporter:
         self._revision_date = revision_date
         self._has_sql_context = has_sql_context
         self._force_fetch = force_fetch
+        self._vacuum_analyze = vacuum_analyze
         self._manually_build_materialized_view = manually_build_materialized_view
 
     def prep(self):
@@ -377,7 +394,9 @@ class DataImporter:
 
         self._write_metadata()
         self._session.close()
-        self._analyze()
+
+        if self._vacuum_analyze:
+            self._analyze()
 
     def _write_metadata(self):
         self._session.add(ImportMetadata(
@@ -529,6 +548,11 @@ class DataImporter:
                 self.load_from_csv(
                     f"COPY {SCHEMA}.otu_hash_lookup (id, code, amplicon_code) FROM STDIN CSV",
                     lookup_fd, conn)
+
+        # The lookup table is bulk-loaded; collect statistics before the
+        # abundance INSERT ... SELECT statements are planned.
+        with self._engine.begin() as conn:
+            conn.execute(text(f"ANALYZE {SCHEMA}.otu_hash_lookup"))
 
         logger.info(f"Dumped OTU lookup to {lookup_fd.name}")
 
@@ -832,6 +856,7 @@ class DataImporter:
                     fname, file_type='Abundance', rows_imported=(entry + 1), rows_skipped=rows_skipped)
 
         present_sample_ids = set([t[0] for t in self._session.query(SampleContext.id)])
+        batch_size = abundance_insert_batch_size()
 
         for amplicon_code, sampleotu_fname in self.amplicon_files('*.txt.gz'):
             def log_amplicon(msg):
@@ -842,31 +867,88 @@ class DataImporter:
                 log_amplicon("writing out OTU abundance data to CSV tempfile: {}".format(fd.name))
                 w.writerows(_make_sample_otus(sampleotu_fname, amplicon_code, present_sample_ids))
                 log_amplicon("loading OTU abundance data into database")
-                with self._engine.begin() as conn:
-                    conn.execute(text("DROP TABLE IF EXISTS tmp_sample_otu_load"))
-                    tmp_metadata = MetaData()
-                    temp_table = Table(
-                        "tmp_sample_otu_load", tmp_metadata,
-                        Column("sample_id", String, nullable=False),
-                        Column("otu_hash", String, nullable=False),
-                        Column("amplicon_code", String, nullable=False),
-                        Column("count", Integer, nullable=False),
-                        Column("count_20k", String),
-                        prefixes=['TEMPORARY']
+                raw_conn = self._engine.raw_connection()
+                cur = None
+                try:
+                    cur = raw_conn.cursor()
+                    cur.execute("DROP TABLE IF EXISTS pg_temp.tmp_sample_otu_load")
+                    cur.execute(
+                        "CREATE TEMPORARY TABLE tmp_sample_otu_load ("
+                        "load_id BIGSERIAL PRIMARY KEY, "
+                        "sample_id text NOT NULL, "
+                        "otu_hash text NOT NULL, "
+                        "amplicon_code text NOT NULL, "
+                        "count integer NOT NULL, "
+                        "count_20k text"
+                        ") ON COMMIT PRESERVE ROWS"
                     )
-                    temp_table.create(conn)
                     log_amplicon("Loading OTU abundance staging data from {}".format(fd.name))
-                    self.load_from_csv(
-                        "COPY tmp_sample_otu_load (sample_id, otu_hash, amplicon_code, count, count_20k) FROM STDIN CSV",
-                        fd, conn)
-                    log_amplicon("Resolving OTU IDs for abundance data")
-                    conn.execute(text(
-                        f"INSERT INTO {SCHEMA}.sample_otu (sample_id, otu_id, count, count_20k) "
-                        "SELECT s.sample_id, l.id, s.count, NULLIF(s.count_20k, '')::integer "
-                        "FROM tmp_sample_otu_load AS s "
-                        f"JOIN {SCHEMA}.otu_hash_lookup AS l "
-                        "ON s.otu_hash = l.code AND s.amplicon_code = l.amplicon_code"
-                    ))
+                    fd.flush()
+                    fd.seek(0)
+                    cur.copy_expert(
+                        "COPY tmp_sample_otu_load "
+                        "(sample_id, otu_hash, amplicon_code, count, count_20k) FROM STDIN CSV",
+                        fd,
+                    )
+                    cur.execute("ANALYZE tmp_sample_otu_load")
+                    cur.execute("SELECT COALESCE(MAX(load_id), 0) FROM tmp_sample_otu_load")
+                    max_load_id = cur.fetchone()[0]
+                    raw_conn.commit()
+
+                    log_amplicon(
+                        "Resolving OTU IDs in batches of at most {} rows ({} staged rows)".format(
+                            batch_size, max_load_id
+                        )
+                    )
+                    for batch_start in range(1, max_load_id + 1, batch_size):
+                        batch_end = min(batch_start + batch_size, max_load_id + 1)
+                        batch_started = time.time()
+                        log_amplicon(
+                            "Inserting staged rows {}-{}".format(batch_start, batch_end - 1)
+                        )
+                        cur.execute(
+                            f"INSERT INTO {SCHEMA}.sample_otu "
+                            "(sample_id, otu_id, count, count_20k) "
+                            "SELECT s.sample_id, l.id, s.count, "
+                            "NULLIF(s.count_20k, '')::integer "
+                            "FROM tmp_sample_otu_load AS s "
+                            f"JOIN {SCHEMA}.otu_hash_lookup AS l "
+                            "ON s.otu_hash = l.code "
+                            "AND s.amplicon_code = l.amplicon_code "
+                            "WHERE s.load_id >= %s AND s.load_id < %s",
+                            (batch_start, batch_end),
+                        )
+                        inserted_rows = cur.rowcount
+                        raw_conn.commit()
+                        log_amplicon(
+                            "Inserted rows {}-{} ({} rows) in {:.1f} seconds".format(
+                                batch_start,
+                                batch_end - 1,
+                                inserted_rows,
+                                time.time() - batch_started,
+                            )
+                        )
+                except Exception:
+                    try:
+                        raw_conn.rollback()
+                    except Exception:
+                        pass
+                    raise
+                finally:
+                    if cur is not None:
+                        # The connection is returned to the pool, so remove its
+                        # session-local staging table rather than retaining a
+                        # potentially large temp file on an idle pooled connection.
+                        try:
+                            cur.execute("DROP TABLE IF EXISTS pg_temp.tmp_sample_otu_load")
+                            raw_conn.commit()
+                        except Exception:
+                            try:
+                                raw_conn.rollback()
+                            except Exception:
+                                pass
+                        cur.close()
+                    raw_conn.close()
 
         with self._engine.begin() as conn:
             conn.execute(text(f"DROP TABLE IF EXISTS {SCHEMA}.otu_hash_lookup"))
