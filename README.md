@@ -7,19 +7,16 @@ BPA-OTU is a web-based portal into Operational Taxonomic Unit (OTU) data, develo
 The project consists of these core components:
 
 - The backend is implemented in [Django](https://www.djangoproject.com/), but uses [SQLAlchemy](https://www.sqlalchemy.org/) for most database operations.
-
   - Background jobs are handled by a [Celery](https://docs.celeryq.dev) instance
 
   - Both the Celery broker and result backend are handled by a [Redis](https://redis.io/) instance
 
 - The frontend is implemented in [React](https://reactjs.org/) and uses [Plotly](https://plotly.com/javascript/) for charts and [Leaflet](https://leafletjs.com/) for maps.
 
-- The data are stored in a Postgres database, which is populated from a set of files by an ingest operation (see below). 
-
+- The data are stored in a Postgres database, which is populated from a set of files by an ingest operation (see below).
   - The ingest process depends on another Bioplatforms Australia project called `bpa-ingest` which is [maintained externally](https://github.com/BioplatformsAustralia/bpa-ingest).
 
   - Some ancillary data is fetched using the Python `ckanapi` periodically (sample metagenome data) and during operation (sample site images).
-
 
 All components run in separate Docker containers and are orchestrated using Docker Compose
 
@@ -50,11 +47,9 @@ The main Dockerfile defines all build stages for both development and production
 Separate `docker-compose.yml` files are supplied for running the project in development and production modes.
 
 - `docker-compose.yml` as is runs in development mode
-
   - e.g. `docker compose up`
 
 - `docker-compose.prod.yml` runs in production mode locally
-
   - e.g. `docker compose -f docker-compose.prod.yml up`
 
 The `docker-compose.yml` for the real production server is managed externally.
@@ -95,8 +90,12 @@ docker compose -f docker-compose.prod.yml up
 The frontend `Dockerfile` supports building both development and production containers for the frontend. This keeps the CircleCI/prod build behaviour unchanged while making it easy to build a "local prod" image for development.
 
 This is made possible with the different build targets in `docker-compose-build.yml`:
+
 - `frontend` for production, running on nginx
+- `frontend-maintenance` for the standalone maintenance page
 - `frontend-dev` for development, running on a Webpack Dev Server
+
+The maintenance image is built and pushed by CircleCI only when a Git tag beginning with `maintenance-` is pushed (for example, `maintenance-2026-11-17`). This runs the maintenance-only build path and publishes `bioplatformsaustralia/bpaotu:frontend-maintenance`; normal version-tagged releases do not build it. To update the maintenance image, push a new `maintenance-*` Git tag at the desired commit. No local Docker Hub access is needed.
 
 The only page served by Django itself is the ingest log (viewable at /ingest).
 
@@ -118,21 +117,17 @@ docker compose -f docker-compose.yml -f docker-compose.backup.yml run --rm resto
 - Install Docker Engine and the Docker Compose plugin by following the instrutions on the [Docker website](https://docs.docker.com/compose/install/)
 
 - Generate `./.env_local`. This should contain `KEY=value` lines. See `./.env_local.template` for keys.
-
   - Note that `.env_local` is used to supply environment variables to the backend running in a docker container. Don't confuse this with the various `.env.*` files that can be used by React to supply environment variables to the frontend. [More info](https://create-react-app.dev/docs/adding-custom-environment-variables/#what-other-env-files-can-be-used)
-  
   - It must have a valid `CKAN_API_KEY` so that site images and sample metagenome data can be fetched during development. You can use your personal `CKAN_API_KEY` in the development environment. This key can be found on the profile page after logging on to the bioplatforms.com data portal.
 
   - It must have a valid `BPA_BPAINGEST_DOWNLOADS_PASSWORD` for the ingest process.
 
   - Ensure that other keys have a value set so the page will work (dummy values are fine).
-  
   - Worth mentioning is the `SKIP_WARMCACHE` key. If this is set to `yes` then the cache warming steps will be skipped when the server is started, which is very helpful for development, as this process can take a couple of hours.
 
   - If testing OAuth then the relevant keys must be provided. Otherwise set `ENABLE_AUTH=0` to bypass this locally and be logged in as a development user.
 
 - Generate `./.env`. This should contain `KEY=value` lines. See `./.env.template` for keys.
-
   - Note that `.env` is used to supply environment variables to the `docker-compose.yml` file, which are then passed to the relevant containers. This way sensitive information is not included in `docker-compose.yml`.
 
   - This must have valid values for: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` and `REDIS_PASSWORD`.
@@ -290,6 +285,7 @@ These should be committed to the repository so that they are available for downl
 ### Email Server
 
 To test email functionality, either run and configure a local postfix server, or just run [mailpit](https://github.com/axllent/mailpit) in a Docker container and connect it to the shared Docker network:
+
 ```
 docker run -d \
   --restart unless-stopped \
@@ -302,12 +298,14 @@ docker network connect bpaotu_default mailpit
 ```
 
 Then set the relevant environment variables:
+
 ```
 MAIL_SERVER_HOST=mailpit
 MAIL_SERVER_PORT=1025
 ```
 
 The emails sent by the app will now be captured and viewable here:
+
 ```
 http://localhost:8025/
 ```

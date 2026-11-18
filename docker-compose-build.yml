@@ -25,6 +25,12 @@ services:
       target: prod
     image: bioplatformsaustralia/bpaotu:frontend
 
+  frontend-maintenance:
+    build:
+      context: ./frontend
+      target: maintenance
+    image: bioplatformsaustralia/bpaotu:frontend-maintenance
+
   frontend-dev:
     build:
       context: ./frontend

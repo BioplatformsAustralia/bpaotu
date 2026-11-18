@@ -5,6 +5,13 @@ set -e
 echo "GIT BRANCH is: '${GIT_BRANCH}'"
 echo "BUILD VERSION is: '${BUILD_VERSION}'"
 
+# A maintenance-* Git tag builds and publishes only the stable maintenance image tag.
+if [[ "${BUILD_VERSION}" == maintenance-* ]]; then
+    docker-compose -f docker-compose-build.yml build frontend-maintenance
+    docker push "bioplatformsaustralia/${PROJECT_NAME}:frontend-maintenance"
+    exit 0
+fi
+
 # build and push the runserver image
 docker-compose -f docker-compose-build.yml build prod
 

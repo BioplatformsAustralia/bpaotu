@@ -97,3 +97,22 @@ COPY nginx/amotu.locations.snippet.template /etc/nginx/templates/amotu.locations
 USER nginx
 EXPOSE 80
 CMD ["nginx", "-g", "daemon off;"]
+
+
+# b. Maintenance page (standalone static site)
+FROM nginx:1.26-alpine AS maintenance
+
+# Use the same non-root nginx setup as the production frontend.
+RUN rm -f /etc/nginx/conf.d/default.conf \
+    && mkdir -p /tmp /var/cache/nginx /etc/nginx/conf.d \
+    && chown -R nginx:nginx /tmp /var/cache/nginx /var/run /etc/nginx/conf.d \
+    && chmod -R 700 /var/cache/nginx
+
+COPY nginx/nginx.conf /etc/nginx/nginx.conf
+COPY maintenance/nginx.conf /etc/nginx/conf.d/default.conf
+COPY maintenance/index.html /usr/share/nginx/html/index.html
+COPY maintenance/maintenance-image.png /usr/share/nginx/html/maintenance-image.png
+
+USER nginx
+EXPOSE 80
+CMD ["nginx", "-g", "daemon off;"]

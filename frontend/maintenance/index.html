@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="theme-color" content="#102d3a" />
+    <title>Temporarily unavailable | eDNA Explorer</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI',
+          sans-serif;
+        color: #173642;
+        background: #f3f8f8;
+        font-synthesis: none;
+        text-rendering: optimizeLegibility;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        min-width: 320px;
+        min-height: 100vh;
+        margin: 0;
+        display: grid;
+        place-items: center;
+        padding: 32px 20px;
+        background: radial-gradient(
+            ellipse at 12% 12%,
+            rgba(116, 202, 190, 0.22),
+            transparent 34rem
+          ),
+          radial-gradient(ellipse at 90% 86%, rgba(113, 181, 219, 0.2), transparent 32rem), #f3f8f8;
+      }
+
+      main {
+        width: min(100%, 680px);
+        overflow: hidden;
+        border: 1px solid rgba(23, 54, 66, 0.08);
+        border-radius: 24px;
+        background: rgba(255, 255, 255, 0.94);
+        box-shadow: 0 24px 70px rgba(27, 67, 78, 0.12);
+      }
+
+      .top-rule {
+        height: 8px;
+        background: linear-gradient(90deg, #57b9a7, #74c9df, #91c6a5);
+      }
+
+      .content {
+        padding: clamp(36px, 8vw, 72px);
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 56px;
+        color: #315762;
+        font-size: 0.88rem;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+      }
+
+      .mark {
+        display: grid;
+        width: 38px;
+        height: 38px;
+        place-items: center;
+        border-radius: 12px;
+        color: #fff;
+        background: #1d6470;
+      }
+
+      .mark svg {
+        width: 23px;
+        height: 23px;
+      }
+
+      .eyebrow {
+        margin: 0 0 14px;
+        color: #378578;
+        font-size: 0.76rem;
+        font-weight: 800;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+      }
+
+      h1 {
+        max-width: 520px;
+        margin: 0;
+        color: #143441;
+        font-size: clamp(2.35rem, 7vw, 4rem);
+        font-weight: 700;
+        letter-spacing: -0.055em;
+        line-height: 1.08;
+      }
+
+      .message {
+        max-width: 490px;
+        margin: 22px 0 0;
+        color: #536d75;
+        font-size: clamp(1rem, 2.5vw, 1.12rem);
+        line-height: 1.75;
+      }
+
+      .image {
+        margin: 36px 0 0;
+        text-align: center;
+      }
+
+      footer {
+        padding: 20px clamp(36px, 8vw, 72px);
+        border-top: 1px solid #edf2f2;
+        color: #829398;
+        font-size: 0.82rem;
+      }
+
+      @media (max-width: 480px) {
+        .brand {
+          margin-bottom: 44px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="top-rule" aria-hidden="true"></div>
+      <section class="content" aria-labelledby="page-title">
+        <div class="brand">
+          <span class="mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path
+                d="M12 2.8c-2.7 3.2-6.8 6.4-6.8 11a6.8 6.8 0 0 0 13.6 0c0-4.6-4.1-7.8-6.8-11Z"
+                stroke="currentColor"
+                stroke-width="1.7"
+              />
+              <path
+                d="M8.8 14.2c.4 2 1.6 3.1 3.5 3.5M12 8.5v4.2l2.4 1.4"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+              />
+            </svg>
+          </span>
+          <span>eDNA Explorer</span>
+        </div>
+        <p class="eyebrow">A short pause for essential work</p>
+        <h1 id="page-title">We’ll be back soon.</h1>
+        <p class="message">
+          The Australian Microbiome eDNA Explorer data portal is temporarily unavailable while we
+          carry out scheduled maintenance.
+        </p>
+        <p class="message">Thank you for your patience — please check back shortly.</p>
+        <div class="image" aria-hidden="true">
+          <img src="maintenance-image.png" height="170px" width="400px" />
+        </div>
+      </section>
+      <footer>Australian Microbiome Project · eDNA Explorer</footer>
+    </main>
+  </body>
+</html>
