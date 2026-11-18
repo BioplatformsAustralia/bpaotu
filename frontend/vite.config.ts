@@ -32,6 +32,14 @@ export default defineConfig({
         target: 'http://runserver:8080',
         changeOrigin: true,
       },
+      '/download/blast-results': {
+        target: 'http://runserver:8080',
+        changeOrigin: true,
+      },
+      '/download/otu-export': {
+        target: 'http://runserver:8080',
+        changeOrigin: true,
+      },
     },
   },
 
