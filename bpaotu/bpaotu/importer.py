@@ -316,13 +316,67 @@ class DataImporter:
 
         self.ontology_init()
 
+    def _current_wal_lsn(self):
+        """
+        Return the server's current WAL position, or None if it can't be read
+        (e.g. on a standby). WAL is shared by every database on the instance,
+        so differences between two positions include any other activity on the
+        server, not just this ingest.
+        """
+        try:
+            with self._engine.connect() as conn:
+                return conn.execute(text("SELECT pg_current_wal_lsn()::text")).scalar()
+        except Exception:
+            logger.warning("Could not read the current WAL position", exc_info=True)
+            return None
+
+    def _wal_bytes_since(self, start_lsn):
+        """Return the number of WAL bytes written since start_lsn, or None."""
+        if start_lsn is None:
+            return None
+        try:
+            with self._engine.connect() as conn:
+                return int(conn.execute(
+                    text("SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), CAST(:start AS pg_lsn))"),
+                    start=start_lsn).scalar())
+        except Exception:
+            logger.warning("Could not measure WAL written", exc_info=True)
+            return None
+
+    @staticmethod
+    def _format_bytes(num_bytes):
+        if num_bytes is None:
+            return "unknown"
+        size = float(num_bytes)
+        for unit in ("B", "KB", "MB", "GB"):
+            if abs(size) < 1024:
+                return f"{size:.1f} {unit}"
+            size /= 1024
+        return f"{size:.1f} TB"
+
     def _run_phase(self, phase_func, phase_name, phase_desc, phase_timings):
         start_time = time.time()
+        # Record WAL written by each phase, to show which phases fill the WAL
+        # archive. Measured in a finally block so a failed phase (e.g. a refresh
+        # that runs out of disk) still reports how much it wrote.
+        start_lsn = self._current_wal_lsn()
         logger.info(f"{phase_desc}...")
-        phase_func()
-        elapsed = time.time() - start_time
-        phase_timings.append({"name": phase_name, "time": elapsed})
-        logger.info(f"Completed phase: {phase_name} in {elapsed:.1f} seconds")
+        completed = False
+        try:
+            phase_func()
+            completed = True
+        finally:
+            elapsed = time.time() - start_time
+            wal_bytes = self._wal_bytes_since(start_lsn)
+            if completed:
+                phase_timings.append({"name": phase_name, "time": elapsed, "wal_bytes": wal_bytes})
+                logger.info(
+                    f"Completed phase: {phase_name} in {elapsed:.1f} seconds, "
+                    f"WAL written: {self._format_bytes(wal_bytes)}")
+            else:
+                logger.info(
+                    f"Failed phase: {phase_name} after {elapsed:.1f} seconds, "
+                    f"WAL written: {self._format_bytes(wal_bytes)}")
 
     def run(self):
         start_time, phase_timings = self._start_ingest()
@@ -1285,7 +1339,11 @@ class DataImporter:
                 padded_secs = str(secs).rjust(max_sec_width)
                 suffix = f" ({padded_minutes}min {padded_secs}sec)"
 
-            lines.append(f"- {padded_name}: {padded_int}.{decimal_part}s{suffix}")
+            wal = ""
+            if 'wal_bytes' in entry:
+                wal = f", WAL {self._format_bytes(entry['wal_bytes'])}"
+
+            lines.append(f"- {padded_name}: {padded_int}.{decimal_part}s{suffix}{wal}")
         
         return "\n".join(lines)
 
