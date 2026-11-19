@@ -63,6 +63,8 @@ services:
       - runserver
 
   frontend:
+    # same image as the frontend-dev service in docker-compose-build.yml
+    image: bioplatformsaustralia/bpaotu:frontend-dev
     build:
       context: ./frontend
       target: dev

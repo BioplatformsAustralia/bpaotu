@@ -11,14 +11,14 @@ The project consists of these core components:
 
   - Both the Celery broker and result backend are handled by a [Redis](https://redis.io/) instance
 
-- The frontend is implemented in [React](https://reactjs.org/) and uses [Plotly](https://plotly.com/javascript/) for charts and [Leaflet](https://leafletjs.com/) for maps.
+- The frontend is implemented in [React](https://reactjs.org/), built with [Vite](https://vite.dev/), and uses [Plotly](https://plotly.com/javascript/) for charts and [Leaflet](https://leafletjs.com/) for maps.
 
 - The data are stored in a Postgres database, which is populated from a set of files by an ingest operation (see below).
   - The ingest process depends on another Bioplatforms Australia project called `bpa-ingest` which is [maintained externally](https://github.com/BioplatformsAustralia/bpa-ingest).
 
   - Some ancillary data is fetched using the Python `ckanapi` periodically (sample metagenome data) and during operation (sample site images).
 
-All components run in separate Docker containers and are orchestrated using Docker Compose
+All components (including the frontend) run in separate Docker containers and are orchestrated using Docker Compose (the `docker compose` plugin, not the legacy `docker-compose` binary).
 
 The production instance is hosted at https://data.bioplatforms.com/
 
@@ -30,21 +30,28 @@ Deployment into production from github is performed by [Bioplatforms Australia](
 
 #### bpa-ingest
 
-- The version of `bpa-ingest` used is maintained in the `runtime-requirements.txt` file. When the AM metadata schema is updated, the `bpa-ingest` repository requires changes. These changes will be associated with a git tag by the `bpa-ingest` team for the new version. The entry in `runtime-requirements.txt` must be updated to use the version at this new tag. Note: This dependency was handled previously as a git submodule.
+- The version of `bpa-ingest` used is maintained in the `requirements/runtime-requirements.txt` file. When the AM metadata schema is updated, the `bpa-ingest` repository requires changes. These changes will be associated with a git tag by the `bpa-ingest` team for the new version. The entry in `runtime-requirements.txt` must be updated to use the version at this new tag. Note: This dependency was handled previously as a git submodule.
 
 #### ckanapi
 
-- The docker containers (at least `runserver` and `celeryworker`) need to run with a valid CKAN_API_KEY environment variable (see ./.env_local and ./docker-compose.yml).
+- The docker containers (at least `runserver` and `celeryworker`) need to run with a valid CKAN_API_KEY environment variable (see `./.env_local.example` and `./docker-compose.yml`).
 
 ## Dockerfiles
 
-The main Dockerfile defines all build stages for both development and production, as well as for the background worker.
+There are two Dockerfiles:
 
-- In _development_ mode, it has its own webserver, separate from Django, which serves the React assets and also proxies requests from the user interface through to Django.
+- `./Dockerfile` defines the backend build stages (`dev` and `prod`) as well as the background `worker`.
+- `./frontend/Dockerfile` defines the frontend build stages (`dev`, `prod` and `maintenance`). See [Frontend](#frontend) below.
+
+All images are built via the services in `docker-compose-build.yml`.
+
+- In _development_ mode, the frontend container runs the Vite dev server (port 3000), which serves the React assets and proxies API requests through to Django `runserver` (port 8080).
+
+- In _production_ mode, the frontend container runs nginx, which serves the built React assets and proxies API requests through to uWSGI in the `runserver` container (`UPSTREAM_URL`, default `http://runserver:9000`).
 
 - In _production_ mode, the system requires that the browser session be logged in to the configured OAuth instance (see settings.py). This is an administrative restriction, and the system doesn't require authentication for functionality.
 
-Separate `docker-compose.yml` files are supplied for running the project in development and production modes.
+Separate compose files are supplied for running the project in development and production modes.
 
 - `docker-compose.yml` as is runs in development mode
   - e.g. `docker compose up`
@@ -58,12 +65,14 @@ The `docker-compose.yml` for the real production server is managed externally.
 
 This mode builds images that are intended for local development work. Development mode allows features such as hot-reloading for both Django and React.
 
-Everything, including the frontend (accessible on localhost:3000), is run in a docker container.
+Everything, including the frontend, is run in a docker container. The frontend is accessible at http://localhost:3000 and Django directly at http://localhost:8080.
 
 ```
 docker compose -f docker-compose-build.yml build dev worker frontend-dev
 docker compose up
 ```
+
+There is no need to run `yarn start` on the host.
 
 ### Production
 
@@ -77,11 +86,13 @@ The build is handled by the `circleci-prodbuild.sh` script, but can be summarise
 docker compose -f docker-compose-build.yml build prod worker frontend
 ```
 
-When construction a docker-compose.yml for use in production / use the prod compose file alone:
+To run the production images locally, create `./.env_prod` (same keys as `.env_local`, which it replaces) and use the prod compose file alone:
 
 ```
 docker compose -f docker-compose.prod.yml up
 ```
+
+The frontend is then served on http://127.0.0.1:8080 (put the reverse proxy in front of it to test TLS).
 
 > Do not include `docker-compose.yml` here, because that file mounts the local repo into `/app` for hot-reloading in development mode. In prod mode that mount will overwrite the image contents (e.g. will cause `Permission denied` on `/app/docker-entrypoint.sh`).
 
@@ -93,15 +104,15 @@ This is made possible with the different build targets in `docker-compose-build.
 
 - `frontend` for production, running on nginx
 - `frontend-maintenance` for the standalone maintenance page
-- `frontend-dev` for development, running on a Webpack Dev Server
+- `frontend-dev` for development, running on the Vite dev server with hot reloading (used by the `frontend` service in `docker-compose.yml`)
 
 The maintenance image is built and pushed by CircleCI only when a Git tag beginning with `maintenance-` is pushed (for example, `maintenance-2026-11-17`). This runs the maintenance-only build path and publishes `bioplatformsaustralia/bpaotu:frontend-maintenance`; normal version-tagged releases do not build it. To update the maintenance image, push a new `maintenance-*` Git tag at the desired commit. No local Docker Hub access is needed.
 
-The only page served by Django itself is the ingest log (viewable at /ingest).
+In both modes, the only page served by Django itself is the ingest log (viewable at /ingest).
 
 ### DB Volume backup
 
-Running an ingest drops and recreates the schema every time -- meaning that existing ingested data is lost when performaning a new ingest. Since a full ingest can take many (~5) hours, this is a bit annoying when testing the ingest code, and afterwards wanting to go back to having all the data available locally.
+Running an ingest drops and recreates the schema every time -- meaning that existing ingested data is lost when performing a new ingest. Since a full ingest can take many (~5) hours, this is a bit annoying when testing the ingest code, and afterwards wanting to go back to having all the data available locally.
 
 The following docker commands allow the dbdata volume to be backed up and restored easily, so that a full ingest can be saved while testing ingest code. These commands save the data uncompressed since (de)compressing it takes a very long time. As a result the backup file is quite large (50GB), but it only takes a few minutes to backup/restore.
 
@@ -112,12 +123,12 @@ docker compose -f docker-compose.yml -f docker-compose.backup.yml run --rm resto
 
 ## Development environment setup
 
-### Backend (Django)
+### Backend (Django) and containers
 
-- Install Docker Engine and the Docker Compose plugin by following the instrutions on the [Docker website](https://docs.docker.com/compose/install/)
+- Install Docker Engine and the Docker Compose plugin by following the instructions on the [Docker website](https://docs.docker.com/compose/install/)
 
-- Generate `./.env_local`. This should contain `KEY=value` lines. See `./.env_local.template` for keys.
-  - Note that `.env_local` is used to supply environment variables to the backend running in a docker container. Don't confuse this with the various `.env.*` files that can be used by React to supply environment variables to the frontend. [More info](https://create-react-app.dev/docs/adding-custom-environment-variables/#what-other-env-files-can-be-used)
+- Generate `./.env_local`. This should contain `KEY=value` lines. See `./.env_local.example` for keys.
+  - Note that `.env_local` is used to supply environment variables to the backend running in a docker container. Don't confuse this with the `.env*` files that Vite can read from `./frontend` to supply environment variables to the frontend. [More info](https://vite.dev/guide/env-and-mode)
   - It must have a valid `CKAN_API_KEY` so that site images and sample metagenome data can be fetched during development. You can use your personal `CKAN_API_KEY` in the development environment. This key can be found on the profile page after logging on to the bioplatforms.com data portal.
 
   - It must have a valid `BPA_BPAINGEST_DOWNLOADS_PASSWORD` for the ingest process.
@@ -127,22 +138,20 @@ docker compose -f docker-compose.yml -f docker-compose.backup.yml run --rm resto
 
   - If testing OAuth then the relevant keys must be provided. Otherwise set `ENABLE_AUTH=0` to bypass this locally and be logged in as a development user.
 
-- Generate `./.env`. This should contain `KEY=value` lines. See `./.env.template` for keys.
-  - Note that `.env` is used to supply environment variables to the `docker-compose.yml` file, which are then passed to the relevant containers. This way sensitive information is not included in `docker-compose.yml`.
+- Generate `./.env`. This should contain `KEY=value` lines. See `./.env.example` for keys.
+  - Note that `.env` is used by Docker Compose to substitute variables in the compose files, which are then passed to the relevant containers. This way sensitive information is not included in `docker-compose.yml`.
 
   - This must have valid values for: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` and `REDIS_PASSWORD`.
 
 - Build the docker images
 
-  `docker compose -f docker-compose-build.yml build base dev`
-
   `docker compose -f docker-compose-build.yml build dev worker frontend-dev`
 
-- Start all of the containers. Check comments in the `docker-compose.yml` file for ways to facilitate easier development. Worth mentioning is the `.:/app` bind-mount for the runserver service so that the server restarts automatically with changed code during development.
+- Start all of the containers. Check comments in the `docker-compose.yml` file for ways to facilitate easier development. Worth mentioning are the `.:/app` bind-mount for the runserver service, so that the server restarts automatically with changed code during development, and the `./frontend/src` and `./frontend/public` bind-mounts for the frontend service, so that Vite hot-reloads changes to the React app.
 
   `docker compose up`
 
-  There are 4 containers: runserver, db, cache, celeryworker
+  There are 5 containers: runserver, db, cache, celeryworker, frontend
 
   This will start the docker containers attached to the current terminal process. Logs will be written to the terminal screen.
 
@@ -150,11 +159,13 @@ docker compose -f docker-compose.yml -f docker-compose.backup.yml run --rm resto
 
   `docker compose up -d`
 
-  And then manage the containers with usual docker commands, e.g. `docker compose ps`, `docker compose stop`, `docker compose start`; and monitor the logs with `docker compose logs`, `docker compose logs runserver` or `docker compose logs celeryworker` as appropriate
+  And then manage the containers with usual docker commands, e.g. `docker compose ps`, `docker compose stop`, `docker compose start`; and monitor the logs with `docker compose logs`, `docker compose logs runserver`, `docker compose logs celeryworker` or `docker compose logs frontend` as appropriate
 
 - Troubleshooting:
 
   If the local machine already has a postgresql server instance it will need to be stopped, since the ports will conflict (`sudo service postgresql stop`)
+
+  The `runserver` service bind-mounts `/data/MAGS` from the host for MAG downloads. If that directory doesn't exist Docker will create it (owned by root); MAG file downloads won't work without the files, but nothing else is affected.
 
 ### Ingest
 
@@ -183,21 +194,23 @@ Once the BE is operational it's possible to do a data ingest. This is described 
 
 ### Frontend (React)
 
-The frontend is already managed in a Docker container, so there is no need to install yarn (development) or nginx (production*) to run the server. *Although see the note about a reverse proxy for testing TLS above
+The frontend runs in a Docker container (the `frontend` service), so there is no need to install node/yarn (development) or nginx (production\*) on the host, or to run `yarn start` separately. \*Although see the note about a reverse proxy for testing TLS above
 
-In development, to see the output of the yarn server and view the logs (e.g. to see eslint warnings):
+Changes under `./frontend/src` and `./frontend/public` (and to `vite.config.ts`) are picked up automatically via bind-mounts. Changes to other files, such as `package.json`, `index.html` or `tsconfig.json`, require the image to be rebuilt (see below).
+
+In development, to see the output of the Vite dev server and view the logs:
 
 `docker compose logs frontend -f`
 
 To update existing packages or install new packages, the ./frontend/package.json and ./frontend/yarn.lock files both must be updated.
 
-To avoid installing `yarn` or `npm` on the host, `yarn` can be run inside a Node container. A small helper script is included at `frontend/container-yarn.sh`, which can be executed manually, or by using the npm scripts in `frontend/package.json` to call it. These run Yarn in a container, update `package.json` and `yarn.lock`, and fix file ownership so the files are writable.
+To avoid installing `yarn` or `npm` on the host, `yarn` can be run inside a Node container. A small helper script is included at `frontend/scripts/container-yarn.sh`, which can be executed manually, or by using the npm scripts in `frontend/package.json` to call it. These run Yarn in a container, update `package.json` and `yarn.lock`, and fix file ownership so the files are writable.
 
-From the repository root or the `frontend/` directory, regenerate the lockfile after editing `package.json`:
+The script mounts the current directory, so it must be run from the `frontend/` directory. Regenerate the lockfile after editing `package.json`:
 
 ```bash
 cd frontend
-./container-yarn.sh install
+./scripts/container-yarn.sh install
 # or
 npm run container:install
 ```
@@ -206,14 +219,14 @@ Add a package (this updates both `package.json` and `yarn.lock`):
 
 ```bash
 cd frontend
-./container-yarn.sh add <package>@<version-or-tag>
+./scripts/container-yarn.sh add <package>@<version-or-tag>
 # or
 npm run container:add -- <package>@<version-or-tag>
 ```
 
 Commit both `frontend/package.json` and `frontend/yarn.lock` after running these commands.
 
-To update the current locally running instance
+To rebuild the frontend image and update the current locally running instance (e.g. after changing dependencies)
 
 ```
 docker compose build frontend
@@ -248,13 +261,7 @@ Not installing KronaTools won't cause the development environment to fail, but i
 
 The jupyter and ipython are included in the dev-requirements so that a jupyter notebook can be run in the Django app environment.
 
-- Add the default jupyter port to the runserver service in the docker-compose.yml file
-
-  ```
-  ports:
-  - (existing port)
-  - "8888:8888" # Jupyter port
-  ```
+- The default jupyter port (8888) is already exposed on the runserver service in `docker-compose.yml`
 
 - Run the jupyter notebook server in the container. This will use the home directory of the runserver container as the notebook directory.
 
@@ -267,7 +274,7 @@ The jupyter and ipython are included in the dev-requirements so that a jupyter n
 
 #### Sample Comparison Example Code
 
-When users download results from the Sample Comparison tool, the downloaded file includes example code (in Python and R) for processing the results locally. The edit the notebooks that have the code examples, the following notebook directory must be selected instead:
+When users download results from the Sample Comparison tool, the downloaded file includes example code (in Python and R) for processing the results locally. To edit the notebooks that have the code examples, the following notebook directory must be selected instead:
 
 `jupyter notebook --ip=0.0.0.0 --port=8888 --no-browser --allow-root --notebook-dir=/app/bpaotu/bpaotu/resources/`
 
@@ -559,6 +566,6 @@ BPA OTU is released under the GNU Affero GPL. See source for a licence copy.
 
 ## Contributing
 
-- Fork relevant branch (`main` or applicable feature branch)
+- Fork relevant branch (`master` or applicable feature branch)
 - Make changes on a new feature branch
 - Submit pull request
