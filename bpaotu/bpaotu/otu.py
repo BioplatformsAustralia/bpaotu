@@ -1012,7 +1012,10 @@ class SampleMeta(SchemaMixin, Base):
 
 class SampleOTU(SchemaMixin, Base):
     __tablename__ = 'sample_otu'
-    sample_id = Column(String, ForeignKey(SCHEMA + '.sample_context.id'), nullable=False, primary_key=True, index=True)
+    # No separate index on sample_id: it is the leading column of the
+    # (sample_id, otu_id) primary key, which already serves sample_id lookups.
+    # A duplicate index would cost disk space and WAL on every ingest insert.
+    sample_id = Column(String, ForeignKey(SCHEMA + '.sample_context.id'), nullable=False, primary_key=True)
     otu_id = Column(Integer, ForeignKey(SCHEMA + '.otu.id'), nullable=False, primary_key=True, index=True)
     count = Column(Integer, nullable=False)
     count_20k = Column(Integer, nullable=True)

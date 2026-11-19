@@ -535,9 +535,21 @@ class DataImporter:
             self.load_from_csv("COPY sequence (id, seq) FROM STDIN CSV", seq_fd)
 
             logger.info(f"Loading OTU lookup from {lookup_fd.name}")
+            # otu_hash_lookup is a regular table in the otu schema rather than
+            # a TEMPORARY table because it is used across many pooled
+            # connections: here, in load_taxonomies, and per abundance file in
+            # load_otu_abundance, until it is dropped at the end of that
+            # phase. A temporary table is only visible to the connection that
+            # created it, and pool_recycle can close that connection mid-ingest.
+            # Keeping it in the otu schema also means prep() removes any copy
+            # left behind by a failed ingest.
+            #
+            # It is UNLOGGED because it is rebuilt on every ingest and never
+            # outlives one, so it does not need crash safety. This keeps it
+            # (and its index) out of WAL and the WAL archive.
             with self._engine.begin() as conn:
                 conn.execute(text(
-                    f"CREATE TABLE {SCHEMA}.otu_hash_lookup ("
+                    f"CREATE UNLOGGED TABLE {SCHEMA}.otu_hash_lookup ("
                     "id integer NOT NULL PRIMARY KEY, "
                     "code text NOT NULL, "
                     "amplicon_code text NOT NULL)"
