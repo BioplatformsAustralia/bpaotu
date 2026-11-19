@@ -505,7 +505,7 @@ class DataImporter:
         # Use a database staging table for (otu_hash, amplicon_code) -> otu_id mapping.
         # This avoids keeping the lookup in Python memory.
         taxonomy_fields = ( # field names must match field names in tmp_taxonomy_load below
-            ['id', 'amplicon_id', 'otu_hash', 'amplicon_code', 'otu_id', 'traits'] +
+            ['id', 'amplicon_id', 'otu_hash', 'amplicon_code', 'traits'] +
             taxonomy_key_id_names)
         ontologies = OrderedDict(
             tuple(zip(taxonomy_keys, taxonomy_ontology_classes)) +
@@ -612,7 +612,6 @@ class DataImporter:
                                 amplicon_id,
                                 otu_hash,
                                 amplicon_code,
-                                "",
                                 row['traits']] + [
                     mappings.get(field).get(row.get(field, ''), "")
                     for field in taxonomy_keys]
@@ -635,7 +634,6 @@ class DataImporter:
                     Column("amplicon_id", Integer, nullable=False),
                     Column("otu_hash", String, nullable=False),
                     Column("amplicon_code", String, nullable=False),
-                    Column("otu_id", Integer),
                     Column('traits', ARRAY(String)),
                     *rank_columns,
                     prefixes=['TEMPORARY']
@@ -645,33 +643,33 @@ class DataImporter:
                 self.load_from_csv("COPY tmp_taxonomy_load (" +
                                 ",".join(taxonomy_fields) +
                                 ") FROM STDIN CSV", tax_fd, conn)
+                # Temporary tables are never auto-analyzed; collect statistics
+                # so the joins and GROUP BY below get sensible plans.
+                conn.execute(text("ANALYZE tmp_taxonomy_load"))
 
-                logger.info("Resolving OTU ids in taxonomy staging table")
-                conn.execute(text(
-                    f"UPDATE tmp_taxonomy_load AS t "
-                    f"SET otu_id = l.id "
-                    f"FROM {SCHEMA}.otu_hash_lookup AS l "
-                    f"WHERE t.otu_hash = l.code "
-                    f"AND t.amplicon_code = l.amplicon_code"
-                ))
+                # OTU ids are not stored in the staging table (an UPDATE would
+                # write a second copy of every row). Instead they are resolved
+                # from otu_hash_lookup when connecting OTUs to taxonomies below.
+                # Metaxa OTUs have no sequences, so they are not in
+                # otu_hash_lookup; create them in otu.otu and resolve them from
+                # there.
+                lookup_match = (
+                    f"EXISTS (SELECT 1 FROM {SCHEMA}.otu_hash_lookup AS l "
+                    "WHERE l.code = t.otu_hash AND l.amplicon_code = t.amplicon_code)"
+                )
 
                 logger.info("Inserting missing metaxa OTUs")
                 conn.execute(text(
                     f"INSERT INTO {SCHEMA}.otu (code) "
-                    f"SELECT DISTINCT t.otu_hash "
-                    f"FROM tmp_taxonomy_load t "
-                    f"WHERE t.otu_id IS NULL AND t.otu_hash LIKE 'mxa_%'"
+                    "SELECT DISTINCT t.otu_hash "
+                    "FROM tmp_taxonomy_load AS t "
+                    f"WHERE t.otu_hash LIKE 'mxa\\_%' AND NOT {lookup_match}"
                 ))
 
-                conn.execute(text(
-                    "UPDATE tmp_taxonomy_load AS t "
-                    f"SET otu_id = o.id "
-                    f"FROM {SCHEMA}.otu AS o "
-                    f"WHERE t.otu_id IS NULL AND t.otu_hash = o.code"
-                ))
-
+                logger.info("Checking OTU hashes in taxonomy staging table")
                 null_count = conn.execute(text(
-                    "SELECT COUNT(*) FROM tmp_taxonomy_load WHERE otu_id IS NULL"
+                    "SELECT COUNT(*) FROM tmp_taxonomy_load AS t "
+                    f"WHERE t.otu_hash NOT LIKE 'mxa\\_%' AND NOT {lookup_match}"
                 )).scalar()
                 if null_count:
                     raise DataImportError(
@@ -695,13 +693,40 @@ class DataImporter:
                 traits_clause = ((Taxonomy.__table__.c.traits == temp_table.c.traits) |
                                  ((Taxonomy.__table__.c.traits == None) &
                                   (temp_table.c.traits == None)))
+                # Resolve OTU ids here: sequenced OTUs from otu_hash_lookup,
+                # falling back to otu.otu for metaxa OTUs (inserted above).
+                lookup_table = Table(
+                    "otu_hash_lookup", tmp_metadata,
+                    Column("id", Integer),
+                    Column("code", String),
+                    Column("amplicon_code", String),
+                    schema=SCHEMA,
+                )
+                otu_table = OTU.__table__
+                metaxa_otu = otu_table.alias("metaxa_otu")
+                lookup_clause = and_(
+                    lookup_table.c.code == temp_table.c.otu_hash,
+                    lookup_table.c.amplicon_code == temp_table.c.amplicon_code)
+                metaxa_clause = and_(
+                    lookup_table.c.id == None,
+                    temp_table.c.otu_hash.like('mxa\\_%'),
+                    metaxa_otu.c.code.like('mxa\\_%'),
+                    metaxa_otu.c.code == temp_table.c.otu_hash)
                 logger.info("Connecting OTUs to taxonomies")
                 conn.execute(
                     insert(taxonomy_otu).from_select(
                         ['taxonomy_id', 'otu_id'],
-                        select([Taxonomy.id, temp_table.c.otu_id]).select_from(
-                            temp_table.join(Taxonomy, and_(traits_clause, *join_clauses)))
+                        select([Taxonomy.id, func.coalesce(lookup_table.c.id, metaxa_otu.c.id)]).select_from(
+                            temp_table
+                            .join(Taxonomy, and_(traits_clause, *join_clauses))
+                            .outerjoin(lookup_table, lookup_clause)
+                            .outerjoin(metaxa_otu, metaxa_clause))
                     ))
+
+                # The connection is returned to the pool, so drop the
+                # session-local staging table rather than leaving it (and its
+                # disk usage) attached to an idle pooled connection.
+                conn.execute(text("DROP TABLE IF EXISTS pg_temp.tmp_taxonomy_load"))
 
         for fname, info in taxonomy_rows_iter.taxonomy_file_info.items():
             self.make_file_log(fname, **info)
