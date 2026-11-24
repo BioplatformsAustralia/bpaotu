@@ -740,8 +740,7 @@ class DataImporter:
         # these need to be in the OTU table, but won't a corresponding record in the Sequence table
         # so there is no fasta file because there are no corresponding sequences
         # as a result, the mxa_ otu codes will not be loaded above and we need to do it manually
-        # TODO: we should do it here in bulk,
-        # but will try adding them manually as they are encountered (which was the original approach)
+        # (in bulk, once the taxonomy files are staged below)
 
         # regardless we need to set the serial sequence value so that pg does not start id values from 1
         # this is because the bulk load (FROM STDIN CSV) bypasses pg's sequence generator for id
@@ -832,37 +831,32 @@ class DataImporter:
                 # write a second copy of every row). Instead they are resolved
                 # from otu_hash_lookup when connecting OTUs to taxonomies below.
                 # Metaxa OTUs have no sequences, so they are not in
-                # otu_hash_lookup; create them in otu.otu and keep their ids in
-                # a small keyed temporary table. (otu.otu has no index on code,
-                # so resolving them from there means scanning all of it.)
+                # otu_hash_lookup yet. Create them in otu.otu and add them to
+                # otu_hash_lookup, keyed like the sequenced OTUs, so that
+                # load_otu_abundance can resolve their abundance rows too.
                 lookup_match = (
                     f"EXISTS (SELECT 1 FROM {SCHEMA}.otu_hash_lookup AS l "
                     "WHERE l.code = t.otu_hash AND l.amplicon_code = t.amplicon_code)"
                 )
 
                 logger.info("Inserting missing metaxa OTUs")
-                metaxa_table = Table(
-                    "tmp_metaxa_otu", tmp_metadata,
-                    Column("code", String, primary_key=True),
-                    Column("id", Integer, nullable=False),
-                    prefixes=['TEMPORARY']
-                )
-                metaxa_table.create(conn)
                 conn.execute(text(
                     "WITH metaxa AS ("
-                    f"INSERT INTO {SCHEMA}.otu (code) "
-                    "SELECT DISTINCT t.otu_hash "
+                    f"INSERT INTO {SCHEMA}.otu_hash_lookup (id, code, amplicon_code) "
+                    f"SELECT nextval(pg_get_serial_sequence('{SCHEMA}.otu', 'id')), "
+                    "m.otu_hash, m.amplicon_code "
+                    "FROM (SELECT DISTINCT t.otu_hash, t.amplicon_code "
                     "FROM tmp_taxonomy_load AS t "
-                    f"WHERE t.otu_hash LIKE 'mxa\\_%' AND NOT {lookup_match} "
+                    f"WHERE t.otu_hash LIKE 'mxa\\_%' AND NOT {lookup_match}) AS m "
                     "RETURNING id, code) "
-                    "INSERT INTO tmp_metaxa_otu (code, id) SELECT code, id FROM metaxa"
+                    f"INSERT INTO {SCHEMA}.otu (id, code) SELECT id, code FROM metaxa"
                 ))
-                conn.execute(text("ANALYZE tmp_metaxa_otu"))
+                conn.execute(text(f"ANALYZE {SCHEMA}.otu_hash_lookup"))
 
                 logger.info("Checking OTU hashes in taxonomy staging table")
                 null_count = conn.execute(text(
                     "SELECT COUNT(*) FROM tmp_taxonomy_load AS t "
-                    f"WHERE t.otu_hash NOT LIKE 'mxa\\_%' AND NOT {lookup_match}"
+                    f"WHERE NOT {lookup_match}"
                 )).scalar()
                 if null_count:
                     raise DataImportError(
@@ -880,8 +874,8 @@ class DataImporter:
                         ['id', 'amplicon_id','traits'] + taxonomy_key_id_names,
                         sel)
                 )
-                # Resolve the OTU id of each staged row: sequenced OTUs from
-                # otu_hash_lookup, metaxa OTUs from tmp_metaxa_otu.
+                # Resolve the OTU id of each staged row from otu_hash_lookup,
+                # which by now holds both sequenced and metaxa OTUs.
                 lookup_table = Table(
                     "otu_hash_lookup", tmp_metadata,
                     Column("id", Integer),
@@ -895,7 +889,7 @@ class DataImporter:
                 # so its size is estimated as 1 row instead of millions; merged,
                 # these lookups are planned on that estimate and can take hours.
                 resolved = select(
-                    [func.coalesce(lookup_table.c.id, metaxa_table.c.id).label('otu_id'),
+                    [lookup_table.c.id.label('otu_id'),
                      temp_table.c.traits] +
                     [getattr(temp_table.c, name) for name in join_names]
                 ).select_from(
@@ -903,7 +897,6 @@ class DataImporter:
                     .outerjoin(lookup_table, and_(
                         lookup_table.c.code == temp_table.c.otu_hash,
                         lookup_table.c.amplicon_code == temp_table.c.amplicon_code))
-                    .outerjoin(metaxa_table, metaxa_table.c.code == temp_table.c.otu_hash)
                 ).offset(0).alias('resolved')
 
                 # Build the association table that links Taxonomy() to OTU()
@@ -921,10 +914,10 @@ class DataImporter:
                     ))
 
                 # The connection is returned to the pool, so drop the
-                # session-local staging tables rather than leaving them (and their
+                # session-local staging table rather than leaving it (and its
                 # disk usage) attached to an idle pooled connection.
                 conn.execute(text(
-                    "DROP TABLE IF EXISTS pg_temp.tmp_taxonomy_load, pg_temp.tmp_metaxa_otu"))
+                    "DROP TABLE IF EXISTS pg_temp.tmp_taxonomy_load"))
 
         for fname, info in taxonomy_rows_iter.taxonomy_file_info.items():
             self.make_file_log(fname, **info)
