@@ -192,6 +192,8 @@ Once the BE is operational it's possible to do a data ingest. This is described 
   - `$ingest_dir` is the directory of the extracted ingest archive (note: tab complete will work here)
   - `$yyyy-mm-dd` is the date of the ingest (i.e. today's date)
 
+  Optionally add `--unlogged-load` to reduce the amount of write-ahead log (WAL) written by the ingest, and to make it faster. This is recommended where WAL is archived and disk space is limited. See "Additional arguments" in the _Input data description_ section.
+
 ### Frontend (React)
 
 The frontend runs in a Docker container (the `frontend` service), so there is no need to install node/yarn (development) or nginx (production\*) on the host, or to run `yarn start` separately. \*Although see the note about a reverse proxy for testing TLS above
@@ -380,10 +382,15 @@ docker compose exec runserver bash
 
 Additional arguments:
 
-**NOTE**: the order is important if supplying both of these arguments
+**NOTE**: the order is important if supplying both `--use-sql-context` and `--no-force-fetch`
 
 - `--use-sql-context`: Add this to use contextual metadata file in format of a SQLite DB instead of XLSX file (default: use XLSX file)
 - `--no-force-fetch`: Add this to avoid fetch of contextual metadata file from server and instead use the one available in local folder (default: fetch from server)
+- `--unlogged-load`: Add this to load the largest tables as `UNLOGGED`, so that loading them writes almost no write-ahead log (WAL) (default: load them as normal, logged tables). After the materialized view is refreshed, a "Set tables logged" phase makes them normal tables again, so they are crash safe, backed up and replicated.
+  - Use this where WAL is archived or replicated and the disk could fill up during an ingest. It is also faster. As an example, a full ingest on a development machine (`wal_level=replica`, `max_wal_size=1GB`) wrote 46.8 GB of WAL in 128 minutes with this argument, and 438.6 GB in 221 minutes without it. The difference depends on the PostgreSQL settings, particularly `max_wal_size`. The WAL written by each phase is logged at the end of the ingest.
+  - It does not avoid WAL completely: with `wal_level=replica` or above, refreshing the materialized view and setting the tables logged again both write a lot of WAL (about 24 GB and 22 GB of the 46.8 GB above), close together near the end of the ingest.
+  - Setting a table logged needs an exclusive lock on it and waits for any open transaction using it, so stop the celery worker and avoid using the app during the ingest. It also rewrites each table, so it temporarily needs enough free space for a second copy of the largest one.
+  - If the ingest fails before the tables are set logged again, they stay `UNLOGGED`, and PostgreSQL empties them if it crashes. Run the ingest again in this case.
 
 ### Contextual Metadata
 
