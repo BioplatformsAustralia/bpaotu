@@ -11,6 +11,7 @@ import time
 from collections import OrderedDict, defaultdict
 from glob import glob
 from hashlib import md5
+from html import escape
 from itertools import zip_longest
 from ._version import __version__
 
@@ -1418,34 +1419,43 @@ class DataImporter:
         try:
             if success:
                 subject = f"Data Ingest Completed Successfully - {total_time/60:.1f} minutes"
-                message = f"""
-Data ingest completed successfully
-
-Total time: {total_time:.1f} seconds ({total_time/60:.1f} minutes)
-
-Phase timings:
-{phase_timings if phase_timings else 'N/A'}
-
-Import directory: {self._import_base}
-Revision date: {self._revision_date}
-                """
+                intro = (
+                    "Data ingest completed successfully\n\n"
+                    f"Total time: {total_time:.1f} seconds ({total_time/60:.1f} minutes)\n\n"
+                    "Phase timings:"
+                )
+                block = phase_timings or "N/A"
+                outro = ""
             else:
                 subject = "Data Ingest Failed"
-                message = f"""
-Data ingest FAILED!
+                intro = "Data ingest FAILED!\n\nError:"
+                block = str(error_message)
+                outro = "\n\nCheck the logs for more details."
 
-Error: {error_message}
+            outro = (
+                f"Import directory: {self._import_base}\n"
+                f"Revision date: {self._revision_date}"
+            ) + outro
 
-Import directory: {self._import_base}
-Revision date: {self._revision_date}
+            def to_html(value):
+                return escape(value).replace("\n", "<br>\n")
 
-Check the logs for more details.
-                """
+            # Plain text can't specify a font, so the HTML version puts the
+            # block in monospace to keep its columns aligned.
+            html_message = (
+                "<html><body>\n"
+                f"<p>{to_html(intro)}</p>\n"
+                "<pre style=\"font-family: Consolas, Menlo, 'Courier New', monospace;\">"
+                f"{escape(block)}</pre>\n"
+                f"<p>{to_html(outro)}</p>\n"
+                "</body></html>\n"
+            )
 
             send_email(
                 subject=subject,
-                content=message,
+                content=f"{intro}\n{block}\n\n{outro}\n",
                 to=settings.INGEST_NOTIFY_EMAIL,
+                html_content=html_message,
             )
         except Exception as e:
             logger.warning(f"Failed to send notification email: {e}")

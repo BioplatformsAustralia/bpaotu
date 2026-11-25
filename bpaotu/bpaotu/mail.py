@@ -8,7 +8,7 @@ from django.conf import settings
 logger = logging.getLogger("bpaotu")
 
 
-def send_email(subject, content, to, from_prefix=None):
+def send_email(subject, content, to, from_prefix=None, html_content=None):
     # Apply subject prefix
     if settings.EMAIL_SUBJECT_PREFIX:
         subject = f"{settings.EMAIL_SUBJECT_PREFIX} {subject}"
@@ -34,6 +34,8 @@ def send_email(subject, content, to, from_prefix=None):
 
     msg = EmailMessage()
     msg.set_content(content)
+    if html_content:
+        msg.add_alternative(html_content, subtype="html")
     msg["Subject"] = subject
     msg["From"] = from_header
     msg["To"] = ", ".join(recipients)
