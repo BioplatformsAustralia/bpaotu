@@ -58,19 +58,35 @@ location /static/bpa-logos/ {
     root /usr/share/nginx/html;
 }
 
-# BLAST results (alias to saved files)
+# Auth check subrequest for generated downloads: Django returns 204 if the
+# session is logged in, 403 otherwise. Only the session cookie is needed.
+location = /_download_auth {
+    internal;
+    proxy_pass ${UPSTREAM_URL}/private/api/v1/download-auth;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header X-Original-URI $request_uri;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+
+# BLAST results (alias to saved files, logged-in users only)
 location /download/blast-results/ {
     if ($maintenance_bypass = 0) {
         return 503;
     }
+    auth_request /_download_auth;
     alias /data/download/blast-results/;
 }
 
-# OTU export (alias to saved files)
+# OTU export (alias to saved files, logged-in users only)
 location /download/otu-export/ {
     if ($maintenance_bypass = 0) {
         return 503;
     }
+    auth_request /_download_auth;
     alias /data/download/otu-export/;
 }
 
