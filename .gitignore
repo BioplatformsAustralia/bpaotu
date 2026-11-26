@@ -49,3 +49,4 @@ dbdata_*/
 krona/
 celerybeat-schedule.*
 certs/
+test/local/
