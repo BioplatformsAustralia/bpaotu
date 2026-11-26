@@ -18,22 +18,24 @@ WRITABLE_DIRECTORY = env.get("writable_directory", "/tmp") # FIXME used?
 # django-secure
 SECURE_SSL_HOST = False # handled by nginx
 SECURE_SSL_REDIRECT = False # handled by nginx
+# Security headers are set by nginx for all responses (frontend/nginx/security-headers.conf),
+# which also strips these from proxied Django responses. These settings only matter if
+# Django is reached without the nginx frontend.
 SECURE_CONTENT_TYPE_NOSNIFF = env.get("secure_content_type_nosniff", PRODUCTION)
-SECURE_BROWSER_XSS_FILTER = env.get("secure_browser_xss_filter", PRODUCTION)
-SECURE_HSTS_SECONDS = env.get("secure_hsts_seconds", 10)
-SECURE_HSTS_INCLUDE_SUBDOMAINS = env.get("secure_hsts_include_subdomains", PRODUCTION)
+SECURE_HSTS_SECONDS = env.get("secure_hsts_seconds", 31536000 if PRODUCTION else 0)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = env.get("secure_hsts_include_subdomains", False)
 SECURE_REDIRECT_EXEMPT = env.getlist("secure_redirect_exempt", [])
 X_FRAME_OPTIONS = env.get("x_frame_options", 'DENY')
 
 # CSRF and host settings
-# ALLOWED_HOSTS should be set to the actual hostnames in production, but we allow it to be overridden by env var for development and testing.
-# The default is to allow all hosts, which is not ideal, but is better than the alternative of having to set an env var just to get the development environment working.
-ALLOWED_HOSTS = env.getlist("allowed_hosts", ["*"])
+# In production these must be set explicitly via env vars (e.g. allowed_hosts=<domain>)
+# and fail closed if missing; development keeps permissive defaults so it works out of the box.
+ALLOWED_HOSTS = env.getlist("allowed_hosts", [] if PRODUCTION else ["*"])
 
 # Note: must include scheme and port if not using default ports, and must match the actual host header sent by the client
-# (i.e. the hostname used to access the site in the browser) for CSRF protection to work.
-# In production, this should be set to the actual hostname(s) used to access the site, but we allow it to be overridden by env var for development and testing.
-CSRF_TRUSTED_ORIGINS = env.getlist("CSRF_TRUSTED_ORIGINS", ["http://localhost:3000"])
+# (i.e. the hostname used to access the site in the browser) for CSRF protection to work,
+# e.g. CSRF_TRUSTED_ORIGINS=https://<domain>
+CSRF_TRUSTED_ORIGINS = env.getlist("CSRF_TRUSTED_ORIGINS", [] if PRODUCTION else ["http://localhost:3000"])
 
 # Tell Django to trust the X-Forwarded-Proto header set by our nginx frontend when determining if the request is secure
 # (i.e. was originally made over HTTPS).

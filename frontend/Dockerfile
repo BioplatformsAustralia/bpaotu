@@ -90,6 +90,7 @@ COPY --from=build /frontend/build /usr/share/nginx/html
 
 # Copy nginx config
 COPY nginx/nginx.conf /etc/nginx/nginx.conf
+COPY nginx/security-headers.conf /etc/nginx/snippets/security-headers.conf
 COPY nginx/amotu.conf.template /etc/nginx/templates/amotu.conf.template
 COPY nginx/amotu.locations.snippet.template /etc/nginx/templates/amotu.locations.snippet.template
 
@@ -109,6 +110,7 @@ RUN rm -f /etc/nginx/conf.d/default.conf \
     && chmod -R 700 /var/cache/nginx
 
 COPY nginx/nginx.conf /etc/nginx/nginx.conf
+COPY nginx/security-headers.conf /etc/nginx/snippets/security-headers.conf
 COPY maintenance/nginx.conf /etc/nginx/conf.d/default.conf
 COPY maintenance/index.html /usr/share/nginx/html/index.html
 COPY maintenance/maintenance-image.png /usr/share/nginx/html/maintenance-image.png

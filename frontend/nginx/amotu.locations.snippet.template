@@ -13,7 +13,7 @@ location /private {
     proxy_pass ${UPSTREAM_URL};
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Host $host;
-    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 
     # Keep HTTP/1.1 and persistent connections to upstream uWSGI HTTP server
@@ -22,9 +22,6 @@ location /private {
 
     # (Optional) If the request body can be large, avoid buffering it
     proxy_request_buffering off;
-
-    # Temporary debug header – helps confirm we hit THIS location
-    add_header X-From-Private-Location "yes" always;
 
     # Disable response buffering
     proxy_buffering off;
@@ -68,7 +65,7 @@ location = /_download_auth {
     proxy_set_header X-Original-URI $request_uri;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Host $host;
-    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 }
 
@@ -98,6 +95,9 @@ location /ext/ {
 
     proxy_pass ${UPSTREAM_URL};
     proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Real-IP $remote_addr;
 }
 
