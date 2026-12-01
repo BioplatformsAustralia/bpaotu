@@ -3,6 +3,12 @@ import { get as _get, map, partial, join } from 'lodash'
 
 import { taxonomy_keys } from 'app/constants'
 
+// Join a path onto the app's base_url. base_url may be '' or '/' when hosted at the root;
+// a plain join of '/' would give a protocol-relative '//private/...' URL (i.e. another host).
+function appUrl(path: string) {
+  return join([window.otu_search_config.base_url.replace(/\/+$/, ''), path], '/')
+}
+
 axios.defaults.xsrfHeaderName = 'X-CSRFTOKEN'
 axios.defaults.xsrfCookieName = 'csrftoken'
 
@@ -107,7 +113,7 @@ export function metagenomeRequest(sample_ids, fileTypes) {
   formData.append('sample_ids', JSON.stringify(sample_ids))
   formData.append('selected_files', JSON.stringify(fileTypes))
 
-  const url = join([window.otu_search_config.base_url, 'private/metagenome-request'], '/')
+  const url = appUrl('private/metagenome-request')
   return axios({
     method: 'post',
     url: url,
@@ -192,10 +198,11 @@ export const executeSampleMagsCount = (sampleId) => {
   })
 }
 
-export const executeMetagenomeSearch = partial(
-  executeOtuSearch,
-  join([window.otu_search_config.base_url, 'private/metagenome-search'], '/'),
-)
+// Build the URL at call time: base_url is only final after the app config has loaded
+export const executeMetagenomeSearch = (
+  filters,
+  extraParams: Record<string, string | number | boolean> = {},
+) => executeOtuSearch(appUrl('private/metagenome-search'), filters, extraParams)
 
 export const executeTaxonomySearch = (selectedAmplicon, searchString) => {
   return axios.get(window.otu_search_config.taxonomy_search_endpoint, {

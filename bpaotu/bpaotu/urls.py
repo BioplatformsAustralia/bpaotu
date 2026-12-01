@@ -45,8 +45,7 @@ urlpatterns = [
     re_path(r'^private/api/v1/otuexport_submission$', views.otuexport_submission, name="otuexport_submission"),
     re_path(r'^private/api/v1/export$', views.otu_export, name="otu_export"),
     re_path(r'^private/api/v1/export_biom$', views.otu_biom_export, name="otu_biom_export"),
-    re_path(r'^private/api/v1/user/check_auth$', dev_only_oauth_check_auth, name="dev_only_oauth_check_auth"),
-    re_path(r'^private/api/v1/user/user_info$', dev_only_oauth_user_info, name="dev_only_oauth_user_info"),
+    re_path(r'^private/api/v1/download-auth$', views.download_auth, name="download_auth"),
     re_path(
         r'^ingest/$',
         views.otu_log,
@@ -82,4 +81,22 @@ urlpatterns = [
         name='download_mag'
     ),
 
-] + static(settings.STATIC_URL, document_root=settings.STATIC_ROOT)
+]
+
+# Fake "logged in" endpoints for local development only; never routed when OAuth is enabled
+if not settings.ENABLE_AUTH:
+    urlpatterns += [
+        re_path(r'^private/api/v1/user/check_auth$', dev_only_oauth_check_auth, name="dev_only_oauth_check_auth"),
+        re_path(r'^private/api/v1/user/user_info$', dev_only_oauth_user_info, name="dev_only_oauth_user_info"),
+    ]
+
+urlpatterns += static(settings.STATIC_URL, document_root=settings.STATIC_ROOT)
+# Debug-only file serving for generated downloads; production nginx has aliases.
+urlpatterns += static(
+    settings.BLAST_RESULTS_URL.rstrip("/") + "/",
+    document_root=settings.BLAST_RESULTS_PATH,
+)
+urlpatterns += static(
+    settings.OTU_EXPORT_URL.rstrip("/") + "/",
+    document_root=settings.OTU_EXPORT_PATH,
+)

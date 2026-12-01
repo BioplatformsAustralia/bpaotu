@@ -8,14 +8,14 @@ services:
       - POSTGRES_USER=${POSTGRES_USER:-webapp}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-webapp}
       - POSTGRES_DB=${POSTGRES_DB:-webapp}
-    command:
-      - "postgres"
-      - "-c"
-      - "wal_level=minimal"
-      - "-c"
-      - "max_wal_size=10GB"
-      - "-c"
-      - "max_wal_senders=0"
+    # command:
+    #   - "postgres"
+    #   - "-c"
+    #   - "wal_level=minimal"
+    #   - "-c"
+    #   - "max_wal_size=10GB"
+    #   - "-c"
+    #   - "max_wal_senders=0"
     shm_size: 1gb
     ports:
       - "5432:5432"
@@ -63,6 +63,8 @@ services:
       - runserver
 
   frontend:
+    # same image as the frontend-dev service in docker-compose-build.yml
+    image: bioplatformsaustralia/bpaotu:frontend-dev
     build:
       context: ./frontend
       target: dev
@@ -73,6 +75,8 @@ services:
       # bind mount the frontend source code for development to allow hot reloading of changes to the React app
       - ./frontend/src:/frontend/src
       - ./frontend/public:/frontend/public
+      # Keep Vite's proxy configuration in sync with the host checkout.
+      - ./frontend/vite.config.ts:/frontend/vite.config.ts
     tmpfs:
       - /node_modules
 

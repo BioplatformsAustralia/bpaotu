@@ -27,7 +27,6 @@ ENV NODE_ENV=development
 ENV HOST=0.0.0.0
 ENV PORT=3000
 ENV CHOKIDAR_USEPOLLING=true
-ENV NODE_OPTIONS=--openssl-legacy-provider
 
 # Copy application source required for dev server
 COPY src ./src
@@ -48,7 +47,6 @@ FROM base AS build
 # Prevent running lifecycle scripts during install (e.g. postinstall)
 # No build scripts required at this stage - just install dependencies for production
 ENV NODE_ENV=production
-ENV NODE_OPTIONS=--openssl-legacy-provider
 
 # Copy application source required for build
 COPY src ./src
@@ -92,10 +90,31 @@ COPY --from=build /frontend/build /usr/share/nginx/html
 
 # Copy nginx config
 COPY nginx/nginx.conf /etc/nginx/nginx.conf
+COPY nginx/security-headers.conf /etc/nginx/snippets/security-headers.conf
 COPY nginx/amotu.conf.template /etc/nginx/templates/amotu.conf.template
 COPY nginx/amotu.locations.snippet.template /etc/nginx/templates/amotu.locations.snippet.template
 
 # Use non-root user
+USER nginx
+EXPOSE 80
+CMD ["nginx", "-g", "daemon off;"]
+
+
+# b. Maintenance page (standalone static site)
+FROM nginx:1.26-alpine AS maintenance
+
+# Use the same non-root nginx setup as the production frontend.
+RUN rm -f /etc/nginx/conf.d/default.conf \
+    && mkdir -p /tmp /var/cache/nginx /etc/nginx/conf.d \
+    && chown -R nginx:nginx /tmp /var/cache/nginx /var/run /etc/nginx/conf.d \
+    && chmod -R 700 /var/cache/nginx
+
+COPY nginx/nginx.conf /etc/nginx/nginx.conf
+COPY nginx/security-headers.conf /etc/nginx/snippets/security-headers.conf
+COPY maintenance/nginx.conf /etc/nginx/conf.d/default.conf
+COPY maintenance/index.html /usr/share/nginx/html/index.html
+COPY maintenance/maintenance-image.png /usr/share/nginx/html/maintenance-image.png
+
 USER nginx
 EXPOSE 80
 CMD ["nginx", "-g", "daemon off;"]

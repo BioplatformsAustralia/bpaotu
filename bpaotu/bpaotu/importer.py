@@ -11,6 +11,7 @@ import time
 from collections import OrderedDict, defaultdict
 from glob import glob
 from hashlib import md5
+from html import escape
 from itertools import zip_longest
 from ._version import __version__
 
@@ -56,6 +57,64 @@ logger = logging.getLogger("bpaotu-importer")
 
 class DataImportError(Exception):
     pass
+
+
+# Tables that receive bulk data during the ingest. With unlogged_load, these
+# are made UNLOGGED straight after prep() creates them (they are empty, so
+# this is instant) and set back to LOGGED once loading has finished, so the
+# bulk load writes no WAL. The partitions of taxonomy_otu_export are handled
+# separately, because PostgreSQL can't change the persistence of a
+# partitioned parent.
+#
+# A logged table may not reference an unlogged one, so every table with a
+# foreign key to a table in this set must also be in it.
+# _unlogged_load_tables() checks this against the models. Tables outside the
+# set (sample_context, the ontology tables, ...) stay logged; an unlogged
+# table referencing a logged one is allowed.
+UNLOGGED_LOAD_TABLES = frozenset(['otu', 'sequence', 'taxonomy', 'taxonomy_otu', 'sample_otu'])
+
+
+def _unlogged_load_tables():
+    """
+    Return the UNLOGGED_LOAD_TABLES as SQLAlchemy Tables in foreign key
+    dependency order: every table comes after the tables it references. Set
+    tables LOGGED in this order, and UNLOGGED in the reverse order.
+    """
+    tables = [t for t in Base.metadata.sorted_tables
+              if t.schema == SCHEMA and t.name in UNLOGGED_LOAD_TABLES]
+    missing = UNLOGGED_LOAD_TABLES - set(t.name for t in tables)
+    if missing:
+        raise DataImportError(
+            f"UNLOGGED_LOAD_TABLES names unknown tables: {', '.join(sorted(missing))}")
+    for table in Base.metadata.sorted_tables:
+        if table.name in UNLOGGED_LOAD_TABLES:
+            continue
+        referenced = set(fk.column.table.name for fk in table.foreign_keys) & UNLOGGED_LOAD_TABLES
+        if referenced:
+            raise DataImportError(
+                f"Logged table {table.name} references {', '.join(sorted(referenced))}, "
+                "so it must be added to UNLOGGED_LOAD_TABLES")
+    for table in tables:
+        if table.dialect_options['postgresql'].get('partition_by'):
+            raise DataImportError(
+                f"{table.name} is partitioned and can't be in UNLOGGED_LOAD_TABLES")
+    return tables
+
+
+def abundance_insert_batch_size():
+    """Return the configured maximum number of staged rows per insert."""
+    value = os.environ.get("BPAOTU_ABUNDANCE_INSERT_BATCH_SIZE", "500000")
+    try:
+        batch_size = int(value)
+    except ValueError as exc:
+        raise DataImportError(
+            "BPAOTU_ABUNDANCE_INSERT_BATCH_SIZE must be a positive integer"
+        ) from exc
+    if batch_size < 1:
+        raise DataImportError(
+            "BPAOTU_ABUNDANCE_INSERT_BATCH_SIZE must be a positive integer"
+        )
+    return batch_size
 
 
 def try_int(s):
@@ -241,7 +300,7 @@ class DataImporter:
         ('store_cond', SampleStorageMethod),
     ])
 
-    def __init__(self, import_base, revision_date, has_sql_context=False, force_fetch=True, manually_build_materialized_view=False):
+    def __init__(self, import_base, revision_date, has_sql_context=False, force_fetch=True, vacuum_analyze=False, unlogged_load=False):
         # Prevent xlrd from using defusedxml
         # https://stackoverflow.com/a/65131301
         #
@@ -265,7 +324,8 @@ class DataImporter:
         self._revision_date = revision_date
         self._has_sql_context = has_sql_context
         self._force_fetch = force_fetch
-        self._manually_build_materialized_view = manually_build_materialized_view
+        self._vacuum_analyze = vacuum_analyze
+        self._unlogged_load = unlogged_load
 
     def prep(self):
         # These are used exclusively for reporting back to CSIRO on the state of the ingest
@@ -274,6 +334,11 @@ class DataImporter:
         self.sample_not_in_metadata = set()
 
         self.otu_invalid = set()
+
+        if self._unlogged_load:
+            # Check UNLOGGED_LOAD_TABLES before dropping anything, so a mistake
+            # in it doesn't cost us the existing data
+            _unlogged_load_tables()
 
         # We drop the whole schema and recreate it each time
         # This is much simpler than trying to do an update / diff on the new ingest vs the old one
@@ -297,15 +362,136 @@ class DataImporter:
             finally:
                 conn.execute("RESET default_tablespace")
 
+        if self._unlogged_load:
+            # Referencing tables first, so no logged table ever references an
+            # unlogged one.
+            logger.info("Setting bulk-loaded tables UNLOGGED for the ingest")
+            self._set_persistence(reversed(_unlogged_load_tables()), logged=False)
+
         self.ontology_init()
+
+    def _set_persistence(self, tables, logged):
+        """
+        ALTER each table to LOGGED or UNLOGGED. tables may be SQLAlchemy Tables
+        or already-quoted table names. Each table is altered in its own
+        transaction, because SET LOGGED rewrites the table and the old copy is
+        only freed on commit: one transaction per table keeps the extra disk
+        needed to the size of the largest table, not the whole schema.
+        """
+        persistence = "LOGGED" if logged else "UNLOGGED"
+        preparer = self._engine.dialect.identifier_preparer
+        for table in tables:
+            name = table if isinstance(table, str) else preparer.format_table(table)
+            start_time = time.time()
+            with self._engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE {name} SET {persistence}"))
+                size = conn.execute(text(
+                    f"SELECT pg_total_relation_size(CAST(:name AS regclass))"), name=name).scalar()
+            logger.info(
+                f"Set {name} {persistence} ({self._format_bytes(size)}) "
+                f"in {time.time() - start_time:.1f} seconds")
+
+    def _unlogged_relations(self):
+        """Return the names of all UNLOGGED relations in the otu schema."""
+        with self._engine.connect() as conn:
+            return [row[0] for row in conn.execute(text(
+                "SELECT c.oid::regclass::text FROM pg_class c "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = :schema AND c.relpersistence = 'u' "
+                "ORDER BY 1"), schema=SCHEMA)]
+
+    def set_tables_logged(self):
+        """
+        Undo unlogged_load: set the bulk-loaded tables back to LOGGED so they are
+        crash safe, backed up and replicated. Runs only after a successful load;
+        after a failure the data is incomplete and the next ingest's prep()
+        drops the schema anyway.
+        """
+        # ALTER TABLE ... SET LOGGED needs an ACCESS EXCLUSIVE lock, so it
+        # would wait forever on any lock still held by an open transaction
+        # in our own session (e.g. an uncommitted refresh of the view).
+        self._session.commit()
+
+        # Referenced tables first, so no logged table ever references an
+        # unlogged one.
+        self._set_persistence(_unlogged_load_tables(), logged=True)
+
+        with self._engine.connect() as conn:
+            partitions = [row[0] for row in conn.execute(text(
+                "SELECT c.oid::regclass::text FROM pg_inherits i "
+                "JOIN pg_class c ON c.oid = i.inhrelid "
+                "WHERE i.inhparent = CAST(:parent AS regclass) AND c.relpersistence = 'u' "
+                "ORDER BY 1"), parent=f"{SCHEMA}.{taxonomy_otu_export.name}")]
+        self._set_persistence(partitions, logged=True)
+
+        # Anything still unlogged would be emptied by a crash and left out of
+        # backups, so fail loudly rather than finish with it.
+        remaining = self._unlogged_relations()
+        if remaining:
+            raise DataImportError(
+                f"Relations still UNLOGGED after the ingest: {', '.join(remaining)}")
+
+    def _current_wal_lsn(self):
+        """
+        Return the server's current WAL position, or None if it can't be read
+        (e.g. on a standby). WAL is shared by every database on the instance,
+        so differences between two positions include any other activity on the
+        server, not just this ingest.
+        """
+        try:
+            with self._engine.connect() as conn:
+                return conn.execute(text("SELECT pg_current_wal_lsn()::text")).scalar()
+        except Exception:
+            logger.warning("Could not read the current WAL position", exc_info=True)
+            return None
+
+    def _wal_bytes_since(self, start_lsn):
+        """Return the number of WAL bytes written since start_lsn, or None."""
+        if start_lsn is None:
+            return None
+        try:
+            with self._engine.connect() as conn:
+                return int(conn.execute(
+                    text("SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), CAST(:start AS pg_lsn))"),
+                    start=start_lsn).scalar())
+        except Exception:
+            logger.warning("Could not measure WAL written", exc_info=True)
+            return None
+
+    @staticmethod
+    def _format_bytes(num_bytes):
+        if num_bytes is None:
+            return "unknown"
+        size = float(num_bytes)
+        for unit in ("B", "KB", "MB", "GB"):
+            if abs(size) < 1024:
+                return f"{size:.1f} {unit}"
+            size /= 1024
+        return f"{size:.1f} TB"
 
     def _run_phase(self, phase_func, phase_name, phase_desc, phase_timings):
         start_time = time.time()
+        # Record WAL written by each phase, to show which phases fill the WAL
+        # archive. Measured in a finally block so a failed phase (e.g. a refresh
+        # that runs out of disk) still reports how much it wrote.
+        start_lsn = self._current_wal_lsn()
         logger.info(f"{phase_desc}...")
-        phase_func()
-        elapsed = time.time() - start_time
-        phase_timings.append({"name": phase_name, "time": elapsed})
-        logger.info(f"Completed phase: {phase_name} in {elapsed:.1f} seconds")
+        completed = False
+        try:
+            phase_func()
+            completed = True
+        finally:
+            elapsed = time.time() - start_time
+            wal_bytes = self._wal_bytes_since(start_lsn)
+            if completed:
+                phase_timings.append({"name": phase_name, "time": elapsed, "wal_bytes": wal_bytes})
+                logger.info(
+                    f"Completed phase: {phase_name} in {elapsed:.1f} seconds, "
+                    f"WAL written: {self._format_bytes(wal_bytes)}")
+            else:
+                logger.info(
+                    f"Failed phase: {phase_name} after {elapsed:.1f} seconds, "
+                    f"WAL written: {self._format_bytes(wal_bytes)}")
 
     def run(self):
         start_time, phase_timings = self._start_ingest()
@@ -318,10 +504,10 @@ class DataImporter:
             self._run_phase(self.load_otu_abundance, "OTU abundance tables", "Loading OTU abundance tables", phase_timings)
             self._run_phase(self.load_taxonomy_otu, "taxonomy_otu_export", "Building taxonomy_otu_export", phase_timings)
 
-            if self._manually_build_materialized_view:
-                self._run_phase(self.build_materialized_view, "build_materialized_view", "Building OTUSampleOTU", phase_timings)
-            else:
-                self._run_phase(self.refresh_otu_sample_otu, "refresh_materialized_view", "Refreshing OTUSampleOTU", phase_timings)
+            self._run_phase(self.refresh_otu_sample_otu, "refresh_materialized_view", "Refreshing OTUSampleOTU", phase_timings)
+
+            if self._unlogged_load:
+                self._run_phase(self.set_tables_logged, "Set tables logged", "Setting bulk-loaded tables LOGGED", phase_timings)
 
             self._run_phase(self.complete, "Finalising", "Finalising import", phase_timings)
             self._run_phase(self.update_from_ckan, "CKAN update", "Updating from CKAN", phase_timings)
@@ -377,7 +563,9 @@ class DataImporter:
 
         self._write_metadata()
         self._session.close()
-        self._analyze()
+
+        if self._vacuum_analyze:
+            self._analyze()
 
     def _write_metadata(self):
         self._session.add(ImportMetadata(
@@ -410,7 +598,6 @@ class DataImporter:
         logger.info("Completed ingest: vacuum analyze")
 
     def _build_ontology(self, db_class, vals):
-        logger.debug(f" build ontology: {db_class}")
         for val in sorted(vals):
             # this option is defined at import init
             if val == '':
@@ -418,7 +605,6 @@ class DataImporter:
             instance = db_class(value=val)
             self._session.add(instance)
         self._session.commit()
-        logger.debug(f" build ontology: (committed)")
 
         return dict((t.value, t.id) for t in self._session.query(db_class).all())
 
@@ -486,7 +672,7 @@ class DataImporter:
         # Use a database staging table for (otu_hash, amplicon_code) -> otu_id mapping.
         # This avoids keeping the lookup in Python memory.
         taxonomy_fields = ( # field names must match field names in tmp_taxonomy_load below
-            ['id', 'amplicon_id', 'otu_hash', 'amplicon_code', 'otu_id', 'traits'] +
+            ['id', 'amplicon_id', 'otu_hash', 'amplicon_code', 'traits'] +
             taxonomy_key_id_names)
         ontologies = OrderedDict(
             tuple(zip(taxonomy_keys, taxonomy_ontology_classes)) +
@@ -516,9 +702,21 @@ class DataImporter:
             self.load_from_csv("COPY sequence (id, seq) FROM STDIN CSV", seq_fd)
 
             logger.info(f"Loading OTU lookup from {lookup_fd.name}")
+            # otu_hash_lookup is a regular table in the otu schema rather than
+            # a TEMPORARY table because it is used across many pooled
+            # connections: here, in load_taxonomies, and per abundance file in
+            # load_otu_abundance, until it is dropped at the end of that
+            # phase. A temporary table is only visible to the connection that
+            # created it, and pool_recycle can close that connection mid-ingest.
+            # Keeping it in the otu schema also means prep() removes any copy
+            # left behind by a failed ingest.
+            #
+            # It is UNLOGGED because it is rebuilt on every ingest and never
+            # outlives one, so it does not need crash safety. This keeps it
+            # (and its index) out of WAL and the WAL archive.
             with self._engine.begin() as conn:
                 conn.execute(text(
-                    f"CREATE TABLE {SCHEMA}.otu_hash_lookup ("
+                    f"CREATE UNLOGGED TABLE {SCHEMA}.otu_hash_lookup ("
                     "id integer NOT NULL PRIMARY KEY, "
                     "code text NOT NULL, "
                     "amplicon_code text NOT NULL)"
@@ -530,14 +728,18 @@ class DataImporter:
                     f"COPY {SCHEMA}.otu_hash_lookup (id, code, amplicon_code) FROM STDIN CSV",
                     lookup_fd, conn)
 
+        # The lookup table is bulk-loaded; collect statistics before the
+        # abundance INSERT ... SELECT statements are planned.
+        with self._engine.begin() as conn:
+            conn.execute(text(f"ANALYZE {SCHEMA}.otu_hash_lookup"))
+
         logger.info(f"Dumped OTU lookup to {lookup_fd.name}")
 
         # metaxa do not have sequences, just a SHA1 string that starts with mxa_
         # these need to be in the OTU table, but won't a corresponding record in the Sequence table
         # so there is no fasta file because there are no corresponding sequences
         # as a result, the mxa_ otu codes will not be loaded above and we need to do it manually
-        # TODO: we should do it here in bulk,
-        # but will try adding them manually as they are encountered (which was the original approach)
+        # (in bulk, once the taxonomy files are staged below)
 
         # regardless we need to set the serial sequence value so that pg does not start id values from 1
         # this is because the bulk load (FROM STDIN CSV) bypasses pg's sequence generator for id
@@ -559,19 +761,14 @@ class DataImporter:
             taxonomy_rows_iter)
         taxonomy_source_id_by_name = mappings['taxonomy_source']
         for obj in self._session.query(TaxonomySource).all():
-            logger.debug(f" TaxonomySource: {obj}")
             obj.hierarchy_type = taxonomy_rows_iter.hierarchy_type_by_source[obj.value]
         self._session.commit()
-        logger.debug(f"loading taxonomies - pass 1, committed")
 
         with self._engine.begin() as conn:
-            logger.debug(f"create partitions")
-            logger.debug(f"- table:  {taxonomy_otu_export.name}")
-            logger.debug(f"- values: {taxonomy_source_id_by_name.values()}")
-
             create_partitions(conn,
                 taxonomy_otu_export.name,
-                taxonomy_source_id_by_name.values())
+                taxonomy_source_id_by_name.values(),
+                unlogged=self._unlogged_load)
 
         # TODO need nicer taxonomy source names via some kind of lookup (maybe a yaml file)?
         logger.info("loading taxonomies - pass 2, defining OTUs")
@@ -588,7 +785,6 @@ class DataImporter:
                                 amplicon_id,
                                 otu_hash,
                                 amplicon_code,
-                                "",
                                 row['traits']] + [
                     mappings.get(field).get(row.get(field, ''), "")
                     for field in taxonomy_keys]
@@ -611,7 +807,6 @@ class DataImporter:
                     Column("amplicon_id", Integer, nullable=False),
                     Column("otu_hash", String, nullable=False),
                     Column("amplicon_code", String, nullable=False),
-                    Column("otu_id", Integer),
                     Column('traits', ARRAY(String)),
                     *rank_columns,
                     prefixes=['TEMPORARY']
@@ -621,33 +816,40 @@ class DataImporter:
                 self.load_from_csv("COPY tmp_taxonomy_load (" +
                                 ",".join(taxonomy_fields) +
                                 ") FROM STDIN CSV", tax_fd, conn)
+                # Temporary tables are never auto-analyzed; collect statistics
+                # so the joins and GROUP BY below get sensible plans.
+                conn.execute(text("ANALYZE tmp_taxonomy_load"))
 
-                logger.info("Resolving OTU ids in taxonomy staging table")
-                conn.execute(text(
-                    f"UPDATE tmp_taxonomy_load AS t "
-                    f"SET otu_id = l.id "
-                    f"FROM {SCHEMA}.otu_hash_lookup AS l "
-                    f"WHERE t.otu_hash = l.code "
-                    f"AND t.amplicon_code = l.amplicon_code"
-                ))
+                # OTU ids are not stored in the staging table (an UPDATE would
+                # write a second copy of every row). Instead they are resolved
+                # from otu_hash_lookup when connecting OTUs to taxonomies below.
+                # Metaxa OTUs have no sequences, so they are not in
+                # otu_hash_lookup yet. Create them in otu.otu and add them to
+                # otu_hash_lookup, keyed like the sequenced OTUs, so that
+                # load_otu_abundance can resolve their abundance rows too.
+                lookup_match = (
+                    f"EXISTS (SELECT 1 FROM {SCHEMA}.otu_hash_lookup AS l "
+                    "WHERE l.code = t.otu_hash AND l.amplicon_code = t.amplicon_code)"
+                )
 
                 logger.info("Inserting missing metaxa OTUs")
                 conn.execute(text(
-                    f"INSERT INTO {SCHEMA}.otu (code) "
-                    f"SELECT DISTINCT t.otu_hash "
-                    f"FROM tmp_taxonomy_load t "
-                    f"WHERE t.otu_id IS NULL AND t.otu_hash LIKE 'mxa_%'"
+                    "WITH metaxa AS ("
+                    f"INSERT INTO {SCHEMA}.otu_hash_lookup (id, code, amplicon_code) "
+                    f"SELECT nextval(pg_get_serial_sequence('{SCHEMA}.otu', 'id')), "
+                    "m.otu_hash, m.amplicon_code "
+                    "FROM (SELECT DISTINCT t.otu_hash, t.amplicon_code "
+                    "FROM tmp_taxonomy_load AS t "
+                    f"WHERE t.otu_hash LIKE 'mxa\\_%' AND NOT {lookup_match}) AS m "
+                    "RETURNING id, code) "
+                    f"INSERT INTO {SCHEMA}.otu (id, code) SELECT id, code FROM metaxa"
                 ))
+                conn.execute(text(f"ANALYZE {SCHEMA}.otu_hash_lookup"))
 
-                conn.execute(text(
-                    "UPDATE tmp_taxonomy_load AS t "
-                    f"SET otu_id = o.id "
-                    f"FROM {SCHEMA}.otu AS o "
-                    f"WHERE t.otu_id IS NULL AND t.otu_hash = o.code"
-                ))
-
+                logger.info("Checking OTU hashes in taxonomy staging table")
                 null_count = conn.execute(text(
-                    "SELECT COUNT(*) FROM tmp_taxonomy_load WHERE otu_id IS NULL"
+                    "SELECT COUNT(*) FROM tmp_taxonomy_load AS t "
+                    f"WHERE NOT {lookup_match}"
                 )).scalar()
                 if null_count:
                     raise DataImportError(
@@ -665,19 +867,50 @@ class DataImporter:
                         ['id', 'amplicon_id','traits'] + taxonomy_key_id_names,
                         sel)
                 )
+                # Resolve the OTU id of each staged row from otu_hash_lookup,
+                # which by now holds both sequenced and metaxa OTUs.
+                lookup_table = Table(
+                    "otu_hash_lookup", tmp_metadata,
+                    Column("id", Integer),
+                    Column("code", String),
+                    Column("amplicon_code", String),
+                    schema=SCHEMA,
+                )
+                join_names = taxonomy_key_id_names + ['amplicon_id']
+                # OFFSET 0 stops the planner merging this into the join with
+                # Taxonomy below. That join matches on many correlated columns,
+                # so its size is estimated as 1 row instead of millions; merged,
+                # these lookups are planned on that estimate and can take hours.
+                resolved = select(
+                    [lookup_table.c.id.label('otu_id'),
+                     temp_table.c.traits] +
+                    [getattr(temp_table.c, name) for name in join_names]
+                ).select_from(
+                    temp_table
+                    .outerjoin(lookup_table, and_(
+                        lookup_table.c.code == temp_table.c.otu_hash,
+                        lookup_table.c.amplicon_code == temp_table.c.amplicon_code))
+                ).offset(0).alias('resolved')
+
                 # Build the association table that links Taxonomy() to OTU()
-                join_clauses = [getattr(temp_table.c, name) == getattr(Taxonomy.__table__.c, name)
-                                for name in (taxonomy_key_id_names + ['amplicon_id'])]
-                traits_clause = ((Taxonomy.__table__.c.traits == temp_table.c.traits) |
+                join_clauses = [getattr(resolved.c, name) == getattr(Taxonomy.__table__.c, name)
+                                for name in join_names]
+                traits_clause = ((Taxonomy.__table__.c.traits == resolved.c.traits) |
                                  ((Taxonomy.__table__.c.traits == None) &
-                                  (temp_table.c.traits == None)))
+                                  (resolved.c.traits == None)))
                 logger.info("Connecting OTUs to taxonomies")
                 conn.execute(
                     insert(taxonomy_otu).from_select(
                         ['taxonomy_id', 'otu_id'],
-                        select([Taxonomy.id, temp_table.c.otu_id]).select_from(
-                            temp_table.join(Taxonomy, and_(traits_clause, *join_clauses)))
+                        select([Taxonomy.id, resolved.c.otu_id]).select_from(
+                            resolved.join(Taxonomy, and_(traits_clause, *join_clauses)))
                     ))
+
+                # The connection is returned to the pool, so drop the
+                # session-local staging table rather than leaving it (and its
+                # disk usage) attached to an idle pooled connection.
+                conn.execute(text(
+                    "DROP TABLE IF EXISTS pg_temp.tmp_taxonomy_load"))
 
         for fname, info in taxonomy_rows_iter.taxonomy_file_info.items():
             self.make_file_log(fname, **info)
@@ -832,6 +1065,7 @@ class DataImporter:
                     fname, file_type='Abundance', rows_imported=(entry + 1), rows_skipped=rows_skipped)
 
         present_sample_ids = set([t[0] for t in self._session.query(SampleContext.id)])
+        batch_size = abundance_insert_batch_size()
 
         for amplicon_code, sampleotu_fname in self.amplicon_files('*.txt.gz'):
             def log_amplicon(msg):
@@ -842,31 +1076,83 @@ class DataImporter:
                 log_amplicon("writing out OTU abundance data to CSV tempfile: {}".format(fd.name))
                 w.writerows(_make_sample_otus(sampleotu_fname, amplicon_code, present_sample_ids))
                 log_amplicon("loading OTU abundance data into database")
-                with self._engine.begin() as conn:
-                    conn.execute(text("DROP TABLE IF EXISTS tmp_sample_otu_load"))
-                    tmp_metadata = MetaData()
-                    temp_table = Table(
-                        "tmp_sample_otu_load", tmp_metadata,
-                        Column("sample_id", String, nullable=False),
-                        Column("otu_hash", String, nullable=False),
-                        Column("amplicon_code", String, nullable=False),
-                        Column("count", Integer, nullable=False),
-                        Column("count_20k", String),
-                        prefixes=['TEMPORARY']
+                raw_conn = self._engine.raw_connection()
+                cur = None
+                try:
+                    cur = raw_conn.cursor()
+                    cur.execute("DROP TABLE IF EXISTS pg_temp.tmp_sample_otu_load")
+                    cur.execute(
+                        "CREATE TEMPORARY TABLE tmp_sample_otu_load ("
+                        "load_id BIGSERIAL PRIMARY KEY, "
+                        "sample_id text NOT NULL, "
+                        "otu_hash text NOT NULL, "
+                        "amplicon_code text NOT NULL, "
+                        "count integer NOT NULL, "
+                        "count_20k text"
+                        ") ON COMMIT PRESERVE ROWS"
                     )
-                    temp_table.create(conn)
                     log_amplicon("Loading OTU abundance staging data from {}".format(fd.name))
-                    self.load_from_csv(
-                        "COPY tmp_sample_otu_load (sample_id, otu_hash, amplicon_code, count, count_20k) FROM STDIN CSV",
-                        fd, conn)
-                    log_amplicon("Resolving OTU IDs for abundance data")
-                    conn.execute(text(
-                        f"INSERT INTO {SCHEMA}.sample_otu (sample_id, otu_id, count, count_20k) "
-                        "SELECT s.sample_id, l.id, s.count, NULLIF(s.count_20k, '')::integer "
-                        "FROM tmp_sample_otu_load AS s "
-                        f"JOIN {SCHEMA}.otu_hash_lookup AS l "
-                        "ON s.otu_hash = l.code AND s.amplicon_code = l.amplicon_code"
-                    ))
+                    fd.flush()
+                    fd.seek(0)
+                    cur.copy_expert(
+                        "COPY tmp_sample_otu_load "
+                        "(sample_id, otu_hash, amplicon_code, count, count_20k) FROM STDIN CSV",
+                        fd,
+                    )
+                    cur.execute("ANALYZE tmp_sample_otu_load")
+                    cur.execute("SELECT COALESCE(MAX(load_id), 0) FROM tmp_sample_otu_load")
+                    max_load_id = cur.fetchone()[0]
+                    raw_conn.commit()
+
+                    log_amplicon(
+                        "Resolving OTU IDs in batches of at most {} rows ({} staged rows)".format(
+                            batch_size, max_load_id
+                        )
+                    )
+                    for batch_start in range(1, max_load_id + 1, batch_size):
+                        batch_end = min(batch_start + batch_size, max_load_id + 1)
+                        batch_started = time.time()
+                        cur.execute(
+                            f"INSERT INTO {SCHEMA}.sample_otu "
+                            "(sample_id, otu_id, count, count_20k) "
+                            "SELECT s.sample_id, l.id, s.count, "
+                            "NULLIF(s.count_20k, '')::integer "
+                            "FROM tmp_sample_otu_load AS s "
+                            f"JOIN {SCHEMA}.otu_hash_lookup AS l "
+                            "ON s.otu_hash = l.code "
+                            "AND s.amplicon_code = l.amplicon_code "
+                            "WHERE s.load_id >= %s AND s.load_id < %s",
+                            (batch_start, batch_end),
+                        )
+                        raw_conn.commit()
+                        log_amplicon(
+                            "Inserted rows {}-{} in {:.1f} seconds".format(
+                                batch_start,
+                                batch_end - 1,
+                                time.time() - batch_started,
+                            )
+                        )
+                except Exception:
+                    try:
+                        raw_conn.rollback()
+                    except Exception:
+                        pass
+                    raise
+                finally:
+                    if cur is not None:
+                        # The connection is returned to the pool, so remove its
+                        # session-local staging table rather than retaining a
+                        # potentially large temp file on an idle pooled connection.
+                        try:
+                            cur.execute("DROP TABLE IF EXISTS pg_temp.tmp_sample_otu_load")
+                            raw_conn.commit()
+                        except Exception:
+                            try:
+                                raw_conn.rollback()
+                            except Exception:
+                                pass
+                        cur.close()
+                    raw_conn.close()
 
         with self._engine.begin() as conn:
             conn.execute(text(f"DROP TABLE IF EXISTS {SCHEMA}.otu_hash_lookup"))
@@ -1024,95 +1310,10 @@ class DataImporter:
 
     def refresh_otu_sample_otu(self):
         refresh_materialized_view(self._session, str(OTUSampleOTU.__table__))
-
-    def build_materialized_view(self):
-        table_name = f"{SCHEMA}.otu_sample_otu"
-        source_ids = [row[0] for row in self._session.query(TaxonomySource.id).order_by(TaxonomySource.id)]
-
-        with self._engine.begin() as conn:
-            conn.execute(text(f"DROP MATERIALIZED VIEW IF EXISTS {table_name}"))
-            conn.execute(text(f"DROP TABLE IF EXISTS {table_name}"))
-            conn.execute(text(
-                f"CREATE TABLE {table_name} AS "
-                "SELECT "
-                "sample_otu.sample_id, "
-                "count(sample_otu.otu_id) AS richness, "
-                "sum(sample_otu.count) AS count, "
-                "count(sample_otu.count_20k) AS richness_20k, "
-                "sum(sample_otu.count_20k) AS sum_count_20k, "
-                "taxonomy.taxonomy_source_id, "
-                "taxonomy.r1_id, taxonomy.r2_id, taxonomy.r3_id, taxonomy.r4_id, "
-                "taxonomy.r5_id, taxonomy.r6_id, taxonomy.r7_id, taxonomy.r8_id, "
-                "taxonomy.amplicon_id, taxonomy.traits "
-                "FROM otu.sample_otu AS sample_otu "
-                "JOIN otu.otu AS otu ON otu.id = sample_otu.otu_id "
-                "JOIN otu.taxonomy_otu AS taxonomy_otu "
-                "ON taxonomy_otu.otu_id = otu.id "
-                "JOIN otu.taxonomy AS taxonomy "
-                "ON taxonomy.id = taxonomy_otu.taxonomy_id "
-                "WHERE false "
-                "GROUP BY sample_otu.sample_id, taxonomy.taxonomy_source_id, "
-                "taxonomy.r1_id, taxonomy.r2_id, taxonomy.r3_id, taxonomy.r4_id, "
-                "taxonomy.r5_id, taxonomy.r6_id, taxonomy.r7_id, taxonomy.r8_id, "
-                "taxonomy.amplicon_id, taxonomy.traits"
-            ))
-
-        aggregate_columns = (
-            "sample_id, richness, count, richness_20k, sum_count_20k, "
-            "taxonomy_source_id, r1_id, r2_id, r3_id, r4_id, r5_id, r6_id, "
-            "r7_id, r8_id, amplicon_id, traits"
-        )
-        for source_id in source_ids:
-            logger.info("Building otu_sample_otu for taxonomy source %s", source_id)
-            with self._engine.begin() as conn:
-                conn.execute(text(
-                    f"INSERT INTO {table_name} ({aggregate_columns}) "
-                    "SELECT "
-                    "sample_otu.sample_id, "
-                    "count(sample_otu.otu_id), "
-                    "sum(sample_otu.count), "
-                    "count(sample_otu.count_20k), "
-                    "sum(sample_otu.count_20k), "
-                    "taxonomy.taxonomy_source_id, "
-                    "taxonomy.r1_id, taxonomy.r2_id, taxonomy.r3_id, taxonomy.r4_id, "
-                    "taxonomy.r5_id, taxonomy.r6_id, taxonomy.r7_id, taxonomy.r8_id, "
-                    "taxonomy.amplicon_id, taxonomy.traits "
-                    "FROM otu.sample_otu AS sample_otu "
-                    "JOIN otu.otu AS otu ON otu.id = sample_otu.otu_id "
-                    "JOIN otu.taxonomy_otu AS taxonomy_otu "
-                    "ON taxonomy_otu.otu_id = otu.id "
-                    "JOIN otu.taxonomy AS taxonomy "
-                    "ON taxonomy.id = taxonomy_otu.taxonomy_id "
-                    "WHERE taxonomy.taxonomy_source_id = :source_id "
-                    "GROUP BY sample_otu.sample_id, taxonomy.taxonomy_source_id, "
-                    "taxonomy.r1_id, taxonomy.r2_id, taxonomy.r3_id, taxonomy.r4_id, "
-                    "taxonomy.r5_id, taxonomy.r6_id, taxonomy.r7_id, taxonomy.r8_id, "
-                    "taxonomy.amplicon_id, taxonomy.traits"
-                ), {"source_id": source_id})
-        indexes = [
-            ("otu_sample_otu_index_taxonomy_source_id_idx", "taxonomy_source_id"),
-            ("otu_sample_otu_index_r1_id_idx", "r1_id"),
-            ("otu_sample_otu_index_r2_id_idx", "r2_id"),
-            ("otu_sample_otu_index_r3_id_idx", "r3_id"),
-            ("otu_sample_otu_index_r4_id_idx", "r4_id"),
-            ("otu_sample_otu_index_r5_id_idx", "r5_id"),
-            ("otu_sample_otu_index_r6_id_idx", "r6_id"),
-            ("otu_sample_otu_index_r7_id_idx", "r7_id"),
-            ("otu_sample_otu_index_r8_id_idx", "r8_id"),
-            ("otu_sample_otu_index_sample_id_idx", "sample_id"),
-            ("otu_sample_otu_index_amplicon_id_idx", "amplicon_id"),
-        ]
-        with self._engine.begin() as conn:
-            for index_name, column_name in indexes:
-                logger.info("Creating index %s", index_name)
-                conn.execute(text(
-                    f"CREATE INDEX {index_name} ON {table_name} ({column_name})"
-                ))
-            logger.info("Creating index otu_sample_otu_index_traits_idx")
-            conn.execute(text(
-                f"CREATE INDEX otu_sample_otu_index_traits_idx ON {table_name} "
-                "USING gin (traits)"
-            ))
+        # refresh_materialized_view() doesn't commit. Without this the session
+        # stays idle in transaction, holding locks on the view and the tables
+        # it reads, until some later phase happens to commit.
+        self._session.commit()
 
     def update_from_ckan(self):
         update_from_ckan()
@@ -1166,7 +1367,11 @@ class DataImporter:
                 padded_secs = str(secs).rjust(max_sec_width)
                 suffix = f" ({padded_minutes}min {padded_secs}sec)"
 
-            lines.append(f"- {padded_name}: {padded_int}.{decimal_part}s{suffix}")
+            wal = ""
+            if 'wal_bytes' in entry:
+                wal = f", WAL {self._format_bytes(entry['wal_bytes'])}"
+
+            lines.append(f"- {padded_name}: {padded_int}.{decimal_part}s{suffix}{wal}")
         
         return "\n".join(lines)
 
@@ -1200,35 +1405,44 @@ class DataImporter:
 
         try:
             if success:
-                subject = f"[BPA-OTU] Data Ingest Completed Successfully - {total_time/60:.1f} minutes"
-                message = f"""
-Data ingest completed successfully
-
-Total time: {total_time:.1f} seconds ({total_time/60:.1f} minutes)
-
-Phase timings:
-{phase_timings if phase_timings else 'N/A'}
-
-Import directory: {self._import_base}
-Revision date: {self._revision_date}
-                """
+                subject = f"Data Ingest Completed Successfully - {total_time/60:.1f} minutes"
+                intro = (
+                    "Data ingest completed successfully\n\n"
+                    f"Total time: {total_time:.1f} seconds ({total_time/60:.1f} minutes)\n\n"
+                    "Phase timings:"
+                )
+                block = phase_timings or "N/A"
+                outro = ""
             else:
-                subject = "[BPA-OTU] Data Ingest Failed"
-                message = f"""
-Data ingest FAILED!
+                subject = "Data Ingest Failed"
+                intro = "Data ingest FAILED!\n\nError:"
+                block = str(error_message)
+                outro = "\n\nCheck the logs for more details."
 
-Error: {error_message}
+            outro = (
+                f"Import directory: {self._import_base}\n"
+                f"Revision date: {self._revision_date}"
+            ) + outro
 
-Import directory: {self._import_base}
-Revision date: {self._revision_date}
+            def to_html(value):
+                return escape(value).replace("\n", "<br>\n")
 
-Check the logs for more details.
-                """
+            # Plain text can't specify a font, so the HTML version puts the
+            # block in monospace to keep its columns aligned.
+            html_message = (
+                "<html><body>\n"
+                f"<p>{to_html(intro)}</p>\n"
+                "<pre style=\"font-family: Consolas, Menlo, 'Courier New', monospace;\">"
+                f"{escape(block)}</pre>\n"
+                f"<p>{to_html(outro)}</p>\n"
+                "</body></html>\n"
+            )
 
             send_email(
                 subject=subject,
-                content=message,
+                content=f"{intro}\n{block}\n\n{outro}\n",
                 to=settings.INGEST_NOTIFY_EMAIL,
+                html_content=html_message,
             )
         except Exception as e:
             logger.warning(f"Failed to send notification email: {e}")

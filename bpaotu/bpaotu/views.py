@@ -31,7 +31,8 @@ from django.views.decorators.http import require_GET, require_POST
 from bpaotu.auth_app.decorators import require_oauth
 
 from celery import current_app
-from pathlib import Path, PurePosixPath
+from pathlib import Path
+from urllib.parse import urlencode
 
 from . import tasks
 from .biom import biom_zip_file_generator
@@ -1223,6 +1224,7 @@ def metagenome_request(request):
 # Contextual tab ------------------------------------------------------------ #
 # --------------------------------------------------------------------------- #
 
+@require_oauth
 @require_POST
 def required_table_headers(request):
     """
@@ -1342,35 +1344,63 @@ MAG_FILE_TYPE_EXTENSION_MAP = {
     "pfam": ".pfam.gz",
 }
 
+def is_safe_mag_id(mag_id):
+    """
+    A MAG ID is used as a directory and file name under MAGS_BASE_DIR, so it must be
+    a single plain path component: no separators, no leading dot (rejects '.' and '..'),
+    no control characters, and nothing that would need quoting in a header or URL.
+    """
+    return bool(re.fullmatch(r"[A-Za-z0-9_\-][A-Za-z0-9_.\-]*", mag_id)) and len(mag_id) <= 255
+
+
+@require_oauth
 @require_GET
 def download_mag(request):
-    mag_id = request.GET.get('magId')
-    download_type = request.GET.get('downloadType')
+    mag_id = request.GET.get('magId', '')
+    download_type = request.GET.get('downloadType', '')
 
     if not mag_id or not download_type:
         raise Http404()
 
     ext = MAG_FILE_TYPE_EXTENSION_MAP.get(download_type)
     if not ext:
-        raise Http404(f"Unexpected file type: {download_type}")
+        raise Http404("Unexpected file type")
+
+    if not is_safe_mag_id(mag_id):
+        logger.warning("Rejected MAG download with invalid magId %r", mag_id)
+        raise Http404()
+
     mag_filename = f"{mag_id}{ext}"
 
-    # Check the real filepath exists
+    # Belt and braces: the resolved path must still be inside MAGS_BASE_DIR
     # This is dependent on MAGS_BASE_DIR being mounted as a volume for docker to see
-    file_path = MAGS_BASE_DIR / mag_id / mag_filename
-    if not file_path.exists():
-        # This will open a new window with an error page (so that redux state on frontend is not lost)
-        logger.warning(f"MAG file does not exist: {file_path}")
-        return redirect(f"/mags/download_error?magId={mag_id}&downloadType={download_type}")
+    base_dir = MAGS_BASE_DIR.resolve()
+    file_path = (MAGS_BASE_DIR / mag_id / mag_filename).resolve()
+    if not file_path.is_relative_to(base_dir):
+        logger.warning("Rejected MAG download outside base dir for magId %r", mag_id)
+        raise Http404()
 
-    # Sanitise filename to prevent ../ attacks or other tricks
-    safe_filename = PurePosixPath(mag_filename).name
+    if not file_path.is_file():
+        # This will open a new window with an error page (so that redux state on frontend is not lost)
+        logger.warning("MAG file does not exist: %s", file_path)
+        query = urlencode({"magId": mag_id, "downloadType": download_type})
+        return redirect(f"/mags/download_error?{query}")
 
     response = HttpResponse()
-    response["Content-Disposition"] = f'attachment; filename="{safe_filename}"'
-    response["X-Accel-Redirect"] = f"/protected/{mag_id}/{safe_filename}"
+    response["Content-Disposition"] = f'attachment; filename="{mag_filename}"'
+    response["X-Accel-Redirect"] = f"/protected/{mag_id}/{mag_filename}"
 
     return response
+
+
+@require_oauth
+@require_GET
+def download_auth(request):
+    """
+    Subrequest target for nginx auth_request on the /download/ file aliases.
+    Returns 204 for an authenticated user; require_oauth returns 403 otherwise.
+    """
+    return HttpResponse(status=204)
 
 @require_oauth
 @require_GET
@@ -1436,6 +1466,9 @@ def otu_search_sample_sites(request):
 # Misc Endpoints ------------------------------------------------------------ #
 # --------------------------------------------------------------------------- #
 
+# require_oauth must be outermost so that cached responses are also behind auth
+@require_oauth
+@require_GET
 @cache_page(CACHE_1DAY, cache="image_results")
 def site_image_thumbnail(request, package_id, resource_id):
     '''
@@ -1449,6 +1482,9 @@ def site_image_thumbnail(request, package_id, resource_id):
     else:
         return HttpResponse(buf.getvalue(), content_type=content_type)
 
+# Ingest log is intentionally public (no require_oauth): it only shows ingest file
+# stats and excluded sample IDs, and is useful to share without signing in.
+@require_GET
 def otu_log(request):
     template = loader.get_template('bpaotu/otu_log.html')
     missing = {}

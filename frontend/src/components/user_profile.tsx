@@ -65,9 +65,12 @@ const UserProfile = ({ auth, header = false }: UserProfileProps) => {
 
   if (isAuthenticated && isLoadingUserInfo) {
     return (
-      <div className="spinner-border" role="status" style={{ minWidth: '32px', minHeight: '32px' }}>
-        <span className="sr-only">Loading...</span>
-      </div>
+      <div
+        className="spinner-border"
+        role="status"
+        aria-label="Loading"
+        style={{ minWidth: '32px', minHeight: '32px' }}
+      ></div>
     )
   }
 

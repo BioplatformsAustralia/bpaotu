@@ -53,7 +53,7 @@ def periodic_download_results_cleanup():
 
     now = time.time()
 
-    DIRECTORIES = ['/data/blast-output', '/data/otu-export']
+    DIRECTORIES = [settings.BLAST_RESULTS_PATH, settings.OTU_EXPORT_PATH]
     for directory in DIRECTORIES:
         for root, dirs, files in os.walk(directory):
             for filename in files:

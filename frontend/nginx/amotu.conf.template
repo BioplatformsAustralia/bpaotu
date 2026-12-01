@@ -17,17 +17,21 @@ server {
   root /usr/share/nginx/html;
   index index.html;
 
+  # Security headers for every location that doesn't set its own add_header
+  include /etc/nginx/snippets/security-headers.conf;
+
   # Send OAuth endpoints to Django backend
   # (this location block must be before SPA catch-all)
   location /oidc/ {
     proxy_pass ${UPSTREAM_URL};
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Host $host;
-    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 
     # NEVER cache auth endpoints
     add_header Cache-Control "no-store" always;
+    include /etc/nginx/snippets/security-headers.conf;
   }
 
   # Ingest log is served by Django
@@ -40,16 +44,14 @@ server {
 
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Host $host;
-    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 
     proxy_http_version 1.1;
     proxy_set_header Connection "";
 
     add_header Cache-Control "no-store" always;
-
-    # DEBUG: prove nginx matched this block
-    add_header X-Debug-Ingest "hit-nginx-ingest-location" always;
+    include /etc/nginx/snippets/security-headers.conf;
   }
 
 

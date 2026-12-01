@@ -3,8 +3,8 @@ set -e
 
 # Run yarn inside a node container, forwarding arguments from the host.
 # Usage examples from `frontend/`:
-#   ./container-yarn.sh install
-#   ./container-yarn.sh add lodash@4.17.21
+#   ./scripts/container-yarn.sh install
+#   ./scripts/container-yarn.sh add lodash@4.17.21
 
 # Make sure the node version in the container matches the version specified in package.json and frontend/Dockerfile
 

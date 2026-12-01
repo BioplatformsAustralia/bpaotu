@@ -224,7 +224,7 @@ taxonomy_otu_export = Table(
     postgresql_partition_by='LIST(taxonomy_source_id)'
 )
 
-def create_partitions(connection, tablename, ids):
+def create_partitions(connection, tablename, ids, unlogged=False):
     """
     All taxonomy-based queries are done with a specific taxonomy_source_id. In
     order to get decent performance for data downloads, we want to partition on
@@ -232,12 +232,18 @@ def create_partitions(connection, tablename, ids):
 
     Call this before adding data to the table.
 
+    With unlogged=True the partitions (and their indexes) are created
+    UNLOGGED, so loading them writes no WAL. The caller must set them LOGGED
+    once loading is finished. The partitioned parent itself can't be made
+    unlogged; PostgreSQL only supports this on the partitions.
+
     See https://www.postgresql.org/docs/10/ddl-partitioning.html
     """
+    persistence = "UNLOGGED " if unlogged else ""
     for i in ids:
         connection.execute(DDL(
-            "CREATE TABLE otu.{1}_{0} PARTITION OF otu.{1} FOR VALUES IN ({0});".format(
-                i, tablename)))
+            "CREATE {2}TABLE otu.{1}_{0} PARTITION OF otu.{1} FOR VALUES IN ({0});".format(
+                i, tablename, persistence)))
         for col in ['amplicon_id', 'otu_id'] + taxonomy_key_id_names:
             connection.execute(DDL(
                 "CREATE INDEX ON otu.{1}_{0} ({2});".format(
@@ -1012,7 +1018,10 @@ class SampleMeta(SchemaMixin, Base):
 
 class SampleOTU(SchemaMixin, Base):
     __tablename__ = 'sample_otu'
-    sample_id = Column(String, ForeignKey(SCHEMA + '.sample_context.id'), nullable=False, primary_key=True, index=True)
+    # No separate index on sample_id: it is the leading column of the
+    # (sample_id, otu_id) primary key, which already serves sample_id lookups.
+    # A duplicate index would cost disk space and WAL on every ingest insert.
+    sample_id = Column(String, ForeignKey(SCHEMA + '.sample_context.id'), nullable=False, primary_key=True)
     otu_id = Column(Integer, ForeignKey(SCHEMA + '.otu.id'), nullable=False, primary_key=True, index=True)
     count = Column(Integer, nullable=False)
     count_20k = Column(Integer, nullable=True)

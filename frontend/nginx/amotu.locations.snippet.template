@@ -13,7 +13,7 @@ location /private {
     proxy_pass ${UPSTREAM_URL};
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Host $host;
-    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 
     # Keep HTTP/1.1 and persistent connections to upstream uWSGI HTTP server
@@ -22,9 +22,6 @@ location /private {
 
     # (Optional) If the request body can be large, avoid buffering it
     proxy_request_buffering off;
-
-    # Temporary debug header – helps confirm we hit THIS location
-    add_header X-From-Private-Location "yes" always;
 
     # Disable response buffering
     proxy_buffering off;
@@ -41,14 +38,6 @@ location /private {
 }
 
 # static assets - react bundle
-location /static/ {
-    if ($maintenance_bypass = 0) {
-        return 503;
-    }
-
-    root /usr/share/nginx/html;
-}
-
 location /static/bpaotu/ {
     if ($maintenance_bypass = 0) {
         return 503;
@@ -66,20 +55,36 @@ location /static/bpa-logos/ {
     root /usr/share/nginx/html;
 }
 
-# BLAST results (alias to saved files)
-location /blast-results/ {
-    if ($maintenance_bypass = 0) {
-        return 503;
-    }
-    alias /app/data/dev/blast-output/;
+# Auth check subrequest for generated downloads: Django returns 204 if the
+# session is logged in, 403 otherwise. Only the session cookie is needed.
+location = /_download_auth {
+    internal;
+    proxy_pass ${UPSTREAM_URL}/private/api/v1/download-auth;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header X-Original-URI $request_uri;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 }
 
-# OTU export (alias to saved files)
-location /otu-export/ {
+# BLAST results (alias to saved files, logged-in users only)
+location /download/blast-results/ {
     if ($maintenance_bypass = 0) {
         return 503;
     }
-    alias /app/data/dev/otu-export/;
+    auth_request /_download_auth;
+    alias /data/download/blast-results/;
+}
+
+# OTU export (alias to saved files, logged-in users only)
+location /download/otu-export/ {
+    if ($maintenance_bypass = 0) {
+        return 503;
+    }
+    auth_request /_download_auth;
+    alias /data/download/otu-export/;
 }
 
 # pass-through for MAG downloads
@@ -90,6 +95,9 @@ location /ext/ {
 
     proxy_pass ${UPSTREAM_URL};
     proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Real-IP $remote_addr;
 }
 
