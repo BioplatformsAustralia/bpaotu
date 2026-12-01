@@ -173,12 +173,11 @@ def callback_view(request):
         # Redirect to frontend
         return redirect(f"{settings.OAUTH_FRONTEND_URL or '/'}")
         
-    except Exception as e:
+    except Exception:
+        # Log the cause server-side only; exception text can reveal internal details
+        logger.exception("OAuth callback failed")
         return JsonResponse(
-            {
-                "error": "Authentication failed",
-                "detail": str(e)
-            },
+            {"error": "Authentication failed"},
             status=400
         )
 
@@ -250,9 +249,10 @@ def user_info_view(request):
             'picture': user_info.get('picture'),
             'sub': user_info.get('sub'),  # Auth0 unique ID
         })
-    except Exception as e:
+    except Exception:
+        logger.exception("Failed to retrieve user info from OAuth provider")
         return JsonResponse(
-            {"error": "Failed to retrieve user info", "detail": str(e)},
+            {"error": "Failed to retrieve user info"},
             status=500
         )
 
@@ -293,9 +293,10 @@ def check_auth_view(request):
             'organisations': organisations,
             'auth_mode': 'oauth',
         })
-    except Exception as e:
+    except Exception:
+        logger.exception("Failed to retrieve auth info")
         return JsonResponse(
-            {'error': 'Failed to retrieve auth info', 'detail': str(e)},
+            {'error': 'Failed to retrieve auth info'},
             status=500
         )
 
