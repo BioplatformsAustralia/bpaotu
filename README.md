@@ -561,6 +561,32 @@ To run, download a search, extract the results to a directory, cd to that direct
 
 There are no automated tests
 
+## Versioning and releases
+
+The version is set in `bpaotu/bpaotu/_version.py`. It must be a valid [PEP 440](https://peps.python.org/pep-0440/) version, or `pip install /app/bpaotu` fails during the image build with `InvalidVersion`. For example, `1.55.25.dev1` and `1.55.25` are valid, but `1.55.24.fix1` is not.
+
+Pushing a Git tag builds and pushes the images to Docker Hub through CircleCI, using the tag as the image tag (`bpaotu:<tag>`, `bpaotu:frontend-<tag>` and `bpaotu-worker:<tag>`). Keep the Git tag and `_version.py` the same.
+
+### Development build version order
+
+A `.devN` version comes _before_ the release it leads up to:
+
+```
+1.55.25.dev1 < 1.55.25.dev2 < 1.55.25.dev3 < 1.55.25
+```
+
+This is the general process:
+
+1. Create a feature branch from `master`
+2. To make a dev test build, set `_version.py` to the next version with a `.devN` suffix, e.g. if currently released version is `1.55.25` then tag and push with the version `1.55.26.dev1` to build, and test that version
+3. Bump the suffix as needed if testing again, eg. `.dev2`, `.dev3`, etc.
+4. When the branch is ready, make its last commit set `_version.py` to the release version without the suffix, e.g. `1.55.26`.
+5. Squash and merge the branch into `master`.
+6. Tag the merge commit on `master` with the release version (`1.55.26`) and push the tag to build the release images
+7. Delete the `.devN` Git tags, locally and on GitHub
+
+Once `1.55.26` is released, the next change (including a hotfix) starts at `1.55.27.dev1`.
+
 ## Deployments
 
 [Bioplatforms Australia - Australian Microbiome Search Facility](https://data.bioplatforms.com/bpa/otu/)
