@@ -150,8 +150,9 @@ def fetch_image(package_id, resource_id):
 
         img_data = resize_image(r.content)
         content_type = response_content_type
-    except Exception as e:
+    except Exception:
+        # The cause is logged above; exception text (e.g. CKAN URLs) is not shown to users
         logger.error("Can't serve thumbnail image", exc_info=1)
-        img_data = text_to_svg("fetch_image: " + str(e)).encode('utf8')
+        img_data = text_to_svg("Image unavailable").encode('utf8')
         content_type = "image/svg+xml"
     return (BytesIO(img_data), content_type)
