@@ -21,6 +21,12 @@ import requests
 logger = logging.getLogger('bpaotu')
 
 
+# Seconds to wait for Auth0 before giving up
+OAUTH_REQUEST_TIMEOUT = 10
+# How long the profile stored in the session is served before asking Auth0 again
+USER_INFO_MAX_AGE = 5 * 60
+
+
 def get_oauth_session():
     """
     Create a new OAuth2Session instance
@@ -29,6 +35,7 @@ def get_oauth_session():
         client_id=settings.OAUTH_CLIENT_ID,
         client_secret=settings.OAUTH_CLIENT_SECRET,
         redirect_uri=settings.OAUTH_CALLBACK_REDIRECT_URI,
+        default_timeout=OAUTH_REQUEST_TIMEOUT,
     )
 
 
@@ -65,6 +72,7 @@ def refresh_oauth_token_if_needed(request):
         logger.exception('Failed to refresh OAuth access token')
         request.session.pop('oauth_token', None)
         request.session.pop('oauth_user_info', None)
+        request.session.pop('oauth_user_info_fetched_at', None)
         request.session.modified = True
         request.session.save()
         try:
@@ -164,6 +172,7 @@ def callback_view(request):
         # Store tokens in session
         request.session['oauth_token'] = token
         request.session['oauth_user_info'] = user_info
+        request.session['oauth_user_info_fetched_at'] = time.time()
         request.session.save()
         
         # Authenticate and login user
@@ -230,31 +239,40 @@ def user_info_view(request):
             'name': request.user.get_full_name() or request.user.username,
         })
 
-    try:
-        # Get fresh user info from Auth0
-        headers = {'Authorization': f"Bearer {token['access_token']}"}
-        response = requests.get(
-            f"https://{settings.OAUTH_DOMAIN}/userinfo",
-            headers=headers
-        )
-        response.raise_for_status()
-        user_info = response.json()
-        
-        return JsonResponse({
-            'id': request.user.id,
-            "auth_mode": "oauth",
-            'username': request.user.username,
-            'email': user_info.get('email'),
-            'name': user_info.get('name'),
-            'picture': user_info.get('picture'),
-            'sub': user_info.get('sub'),  # Auth0 unique ID
-        })
-    except Exception:
-        logger.exception("Failed to retrieve user info from OAuth provider")
-        return JsonResponse(
-            {"error": "Failed to retrieve user info"},
-            status=500
-        )
+    # Auth0 rate-limits /userinfo per user, and the app asks for it on every page
+    # load, so serve the copy stored at sign-in and refresh it only occasionally
+    user_info = request.session.get('oauth_user_info') or {}
+    fetched_at = request.session.get('oauth_user_info_fetched_at', 0)
+    if not user_info or time.time() - fetched_at > USER_INFO_MAX_AGE:
+        try:
+            response = requests.get(
+                f"https://{settings.OAUTH_DOMAIN}/userinfo",
+                headers={'Authorization': f"Bearer {token['access_token']}"},
+                timeout=OAUTH_REQUEST_TIMEOUT,
+            )
+            response.raise_for_status()
+            user_info = response.json()
+            request.session['oauth_user_info'] = user_info
+            request.session['oauth_user_info_fetched_at'] = time.time()
+        except Exception:
+            if not user_info:
+                logger.exception("Failed to retrieve user info from OAuth provider")
+                return JsonResponse(
+                    {"error": "Failed to retrieve user info"},
+                    status=502
+                )
+            logger.warning("Failed to refresh user info from OAuth provider; using the stored copy",
+                           exc_info=True)
+
+    return JsonResponse({
+        'id': request.user.id,
+        "auth_mode": "oauth",
+        'username': request.user.username,
+        'email': user_info.get('email'),
+        'name': user_info.get('name'),
+        'picture': user_info.get('picture'),
+        'sub': user_info.get('sub'),  # Auth0 unique ID
+    })
 
 
 @require_http_methods(["GET"])
