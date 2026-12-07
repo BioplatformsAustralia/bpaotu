@@ -11,6 +11,7 @@ syntax:glob
 media/
 .ropeproject
 .vscode
+*.sublime-*
 build
 data/
 *.tags
@@ -21,6 +22,9 @@ data/
 .env_local
 .env_local.legacy
 .env_local.new
+.env_prod
+
+.venv
 
 node_modules
 yarn-error.log
@@ -30,6 +34,10 @@ bpaotu/bpaotu/resources/examples/*.json
 bpaotu/bpaotu/resources/examples/*.csv
 bpaotu/bpaotu/resources/examples/*.txt
 bpaotu/bpaotu/static/bpaotu/js/*-bundle*.js
+
+frontend/e2e/.auth
+frontend/e2e/playwright-report
+frontend/e2e/test-results
 
 _skip_warmcache
 
