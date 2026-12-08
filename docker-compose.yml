@@ -94,6 +94,9 @@ services:
       target: dev
     ports:
       - "127.0.0.1:3000:3000"
+    environment:
+      # hostnames allowed when the dev server is behind a reverse proxy (see frontend/vite.config.ts)
+      - VITE_ALLOWED_HOSTS=${VITE_ALLOWED_HOSTS:-}
     read_only: false
     volumes:
       # bind mount the frontend source code for development to allow hot reloading of changes to the React app

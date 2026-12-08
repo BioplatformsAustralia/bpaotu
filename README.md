@@ -74,11 +74,20 @@ docker compose up
 
 There is no need to run `yarn start` on the host.
 
+### Preview machine
+
+A shared preview machine (e.g. amotu) runs the development build exactly as above, so code fixes can be previewed without rebuilding images. The only differences are configuration:
+
+- Put the host reverse proxy `frontend/nginx/reverse-proxy.conf` in front of it for TLS, with `proxy_pass http://127.0.0.1:3000;` (the Vite dev server) and `server_name` set to the machine's hostname.
+- Set `VITE_ALLOWED_HOSTS` in `.env` to that hostname (comma separated for several). Vite otherwise blocks requests whose Host isn't localhost or an IP.
+- In `.env_local`, set `ENABLE_AUTH=0` so no OAuth configuration is needed. Every visitor is then logged in as the development user, and `DEBUG` error pages show tracebacks, so keep the machine on the internal network (or restrict access with `allow`/`deny` in the reverse proxy).
+- Point `MAIL_SERVER_HOST`/`alert_email` somewhere harmless and don't use production secrets.
+
 ### Production
 
 In production deployments, the TLS termination is performed by an external reverse proxy, so the production container listens on HTTP only.
 
-The production build can still be tested locally by using a reverse-proxy running on the host. An example reverse-proxy nginx config can be found at `frontend/nginx/reverse-proxy.conf`. To test HTTPS, use `mkcert` to generate self-signed certs for testing the production deployment, placing them in the location expected by the reverse proxy config.
+The production build can still be tested locally by using a reverse-proxy running on the host. An example reverse-proxy nginx config can be found at `frontend/nginx/reverse-proxy.conf` (the same config is used for the dev build on a preview machine, see below; only the `proxy_pass` upstream differs). To test HTTPS, use `mkcert` to generate self-signed certs for testing the production deployment, placing them in the location expected by the reverse proxy config.
 
 The build is handled by the `circleci-prodbuild.sh` script, but can be summarised as:
 
