@@ -13,6 +13,7 @@ from .params import param_to_filters, selected_contextual_filters
 from .query import OntologyInfo, SampleQuery
 from .submission import Submission
 from .task_utils import NumpyEncoder
+from .util import download_info_note
 
 import numpy as np
 import pandas as pd
@@ -502,4 +503,4 @@ https://www.australianmicrobiome.com/protocols/acknowledgements/
 
 Australian Microbiome data use policy:
 https://www.australianmicrobiome.com/protocols/data-policy/
-""".format(params.describe()).encode('utf8')
+{note}""".format(params.describe(), note=download_info_note()).encode('utf8')

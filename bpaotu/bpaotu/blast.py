@@ -14,7 +14,7 @@ from .base_task_wrapper import BaseTaskWrapper
 from .params import param_to_filters
 from .query import SampleQuery
 from .submission import Submission
-from .util import format_sample_id
+from .util import download_info_note, format_sample_id
 
 import pandas as pd
 import numpy as np
@@ -364,4 +364,4 @@ https://www.australianmicrobiome.com/protocols/data-policy/
 
 Code to make figure:
 https://github.com/AusMicrobiome/Maps
-""".format(self._search_string, ' '.join(self._blast_command()), params.describe()).encode('utf8')
+{note}""".format(self._search_string, ' '.join(self._blast_command()), params.describe(), note=download_info_note()).encode('utf8')

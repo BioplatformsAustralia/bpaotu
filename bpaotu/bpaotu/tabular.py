@@ -10,6 +10,7 @@ from .otu import (
     Sequence,
     SampleContext)
 from .util import (
+    download_info_note,
     format_sample_id,
     str_none_blank,
     array_or_empty)
@@ -250,4 +251,4 @@ https://www.australianmicrobiome.com/protocols/acknowledgements/
 
 Australian Microbiome data use policy:
 https://www.australianmicrobiome.com/protocols/data-policy/
-""".format(params.describe()).encode('utf8')
+{note}""".format(params.describe(), note=download_info_note()).encode('utf8')
