@@ -17,8 +17,10 @@ services:
     #   - "-c"
     #   - "max_wal_senders=0"
     shm_size: 1gb
+    # ports are bound to localhost only: docker-published ports bypass host firewalls (e.g. ufw),
+    # so binding to all interfaces would expose the db (with default credentials) to the network
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - dbdata:/var/lib/postgresql/data/
 
@@ -39,8 +41,8 @@ services:
       - ./data/dev:/data
       - /data/MAGS:/data/MAGS
     ports:
-      - "8080:8080" # Development mode port (runserver)
-      - "8888:8888" # Jupyter Notebook port (for development/debugging)
+      - "127.0.0.1:8080:8080" # Development mode port (runserver)
+      - "127.0.0.1:8888:8888" # Jupyter Notebook port (for development/debugging)
     depends_on:
       - db
       - cache
@@ -54,8 +56,30 @@ services:
       - WAIT_FOR_CACHE=1
       - PYTHONPATH=/app/bpaotu
       - DJANGO_SETTINGS_MODULE=bpaotu.settings_celery
+    # restart the worker (and beat, via -B) when python code changes, since celery has no autoreload.
+    # This is a warm shutdown: running tasks get --kill-after seconds to finish before being killed.
+    # Requires the worker image to include watchdog (see requirements/worker-requirements.txt);
+    # the image's default command (no autoreload) is used in production.
+    command:
+      - watchmedo
+      - auto-restart
+      - --directory=/app/bpaotu
+      - --pattern=*.py
+      - --recursive
+      - --signal=SIGTERM
+      - --kill-after=30
+      - --debounce-interval=1
+      - --
+      - celery
+      - -A
+      - bpaotu
+      - worker
+      - --loglevel=info
+      - -B
     volumes:
-      # - .:/app
+      # bind-mount the backend source code so that the worker runs the current code (restarted on change, see command)
+      # only ./bpaotu is mounted (not .:/app) so that the image's entrypoint script is kept
+      - ./bpaotu:/app/bpaotu
       - ./data/dev:/data
     depends_on:
       - db
@@ -69,7 +93,7 @@ services:
       context: ./frontend
       target: dev
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     read_only: false
     volumes:
       # bind mount the frontend source code for development to allow hot reloading of changes to the React app
