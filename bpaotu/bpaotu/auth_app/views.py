@@ -25,6 +25,8 @@ logger = logging.getLogger('bpaotu')
 OAUTH_REQUEST_TIMEOUT = 10
 # How long the profile stored in the session is served before asking Auth0 again
 USER_INFO_MAX_AGE = 5 * 60
+# After a failed refresh, how long to keep serving the stored profile before trying Auth0 again
+USER_INFO_RETRY_AFTER = 60
 
 
 def get_oauth_session():
@@ -213,7 +215,8 @@ def logout_view(request):
 @require_http_methods(["GET"])
 def user_info_view(request):
     """
-    Get current user info (calls userinfo endpoint for fresh data)
+    Get current user info, served from the session and refreshed from Auth0's
+    userinfo endpoint at most every USER_INFO_MAX_AGE seconds
     Requires authentication
     """
     if not request.user.is_authenticated:
@@ -263,6 +266,8 @@ def user_info_view(request):
                 )
             logger.warning("Failed to refresh user info from OAuth provider; using the stored copy",
                            exc_info=True)
+            # Wait before the next attempt, so a rate-limited or slow Auth0 isn't asked on every page load
+            request.session['oauth_user_info_fetched_at'] = time.time() - USER_INFO_MAX_AGE + USER_INFO_RETRY_AFTER
 
     return JsonResponse({
         'id': request.user.id,

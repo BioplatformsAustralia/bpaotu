@@ -219,8 +219,8 @@ class BlastWrapper(BaseTaskWrapper):
 
         self._status_update(submission, 'write_output_compress')
 
-        with suppress(FileExistsError, PermissionError):
-            os.mkdir(settings.BLAST_RESULTS_PATH)
+        with suppress(PermissionError):
+            os.makedirs(settings.BLAST_RESULTS_PATH, exist_ok=True)
 
         fname = 'BlastResults-' + self._submission_id + '.zip'
         result_path = os.path.join(settings.BLAST_RESULTS_PATH, fname)
