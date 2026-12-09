@@ -76,13 +76,13 @@ There is no need to run `yarn start` on the host.
 
 ### Preview machine
 
-A shared preview machine (e.g. amotu) runs the development build exactly as above, so code fixes can be previewed without rebuilding images. The only differences are configuration:
+A shared preview machine runs the development build exactly as above, so code fixes can be previewed without rebuilding images. The only differences are configuration:
 
 - Put the host reverse proxy `frontend/nginx/reverse-proxy.conf` in front of it for TLS, with `proxy_pass http://127.0.0.1:3000;` (the Vite dev server) and `server_name` set to the machine's hostname.
 - Set `VITE_ALLOWED_HOSTS` in `.env` to that hostname (comma separated for several). Vite otherwise blocks requests whose Host isn't localhost or an IP.
 - In `.env_local`, set `ENABLE_AUTH=0` so no OAuth configuration is needed. Every visitor is then logged in as the development user, and `DEBUG` error pages show tracebacks, so keep the machine on the internal network (or restrict access with `allow`/`deny` in the reverse proxy).
 - Point `MAIL_SERVER_HOST`/`alert_email` somewhere harmless and don't use production secrets.
-- Set `INSTANCE_NAME=amotu` and `DOWNLOAD_INFO_NOTE=1` in `.env_local` so that the `info.txt` in download packets (tabular, comparison and BLAST exports) ends with `Generated on amotu`. Staging does the same with its own name (on both the web app and the worker). `INSTANCE_NAME` does nothing on its own, so production can set it and leave `DOWNLOAD_INFO_NOTE` at its default of `0`.
+- Set `INSTANCE_NAME=<name>` and `DOWNLOAD_INFO_NOTE=1` in `.env_local` so that the `info.txt` in download packets (tabular, comparison and BLAST exports) ends with `Generated on <name>`. Other non-production instances can do the same with their own name (set on both the web app and the worker). `INSTANCE_NAME` does nothing on its own, so production can set it and leave `DOWNLOAD_INFO_NOTE` at its default of `0`.
 
 ### Production
 

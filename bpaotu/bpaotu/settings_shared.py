@@ -63,7 +63,7 @@ ADMINS = [("alert", email.strip()) for email in alert_emails]
 
 ## INSTANCE
 
-# Name identifying this deployment (e.g. amotu, edna-explorer-staging), for use wherever an instance
+# Name identifying this deployment (e.g. preview, staging), for use wherever an instance
 # needs to identify itself. Empty by default. Setting it has no effect on its own; each use is
 # switched on separately (e.g. DOWNLOAD_INFO_NOTE below), so production can set it safely.
 INSTANCE_NAME = env.get('instance_name', '').strip()
