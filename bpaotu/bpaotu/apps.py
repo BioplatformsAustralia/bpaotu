@@ -10,6 +10,7 @@ class BpaotuConfig(AppConfig):
 
     def ready(self):
         # Ensure generated download directories exist before tasks write to them.
-        with suppress(FileExistsError, PermissionError):
-            os.mkdir(settings.BLAST_RESULTS_PATH)
-            os.mkdir(settings.OTU_EXPORT_PATH)
+        # Each separately, so one that already exists doesn't stop the next
+        for path in (settings.BLAST_RESULTS_PATH, settings.OTU_EXPORT_PATH):
+            with suppress(PermissionError):
+                os.makedirs(path, exist_ok=True)

@@ -40,8 +40,8 @@ class OtuExportWrapper(BaseTaskWrapper):
 
         self._status_update(submission, 'processing')
 
-        with suppress(FileExistsError, PermissionError):
-            os.mkdir(settings.OTU_EXPORT_PATH)
+        with suppress(PermissionError):
+            os.makedirs(settings.OTU_EXPORT_PATH, exist_ok=True)
 
         with open(result_path, 'wb') as fd:
             for chunk in zf:
