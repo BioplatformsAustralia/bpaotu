@@ -61,6 +61,18 @@ alert_emails = env.get("alert_email", "root@localhost").split(",")
 ADMINS = [("alert", email.strip()) for email in alert_emails]
 
 
+## INSTANCE
+
+# Name identifying this deployment (e.g. preview, staging), for use wherever an instance
+# needs to identify itself. Empty by default. Setting it has no effect on its own; each use is
+# switched on separately (e.g. DOWNLOAD_INFO_NOTE below), so production can set it safely.
+INSTANCE_NAME = env.get('instance_name', '').strip()
+
+# Add "Generated on <INSTANCE_NAME>" to the end of info.txt in download packets
+# (tabular/comparison/BLAST exports). Off by default; has no effect if INSTANCE_NAME is empty.
+DOWNLOAD_INFO_NOTE = env.get('download_info_note', False)
+
+
 ## TASK SPECIFIC CONFIG
 
 # PATH

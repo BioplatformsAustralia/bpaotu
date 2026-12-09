@@ -1,5 +1,6 @@
 from contextlib import contextmanager, suppress
 import os
+import textwrap
 import datetime
 import tempfile
 import logging
@@ -8,6 +9,19 @@ from psutil._common import bytes2human
 
 
 logger = logging.getLogger("bpaotu")
+
+
+def download_info_note():
+    """
+    The "Generated on <instance>" line for the end of a download's info.txt (after a blank line),
+    if DOWNLOAD_INFO_NOTE is enabled and INSTANCE_NAME is set; otherwise ''
+    """
+    from django.conf import settings
+
+    instance_name = getattr(settings, 'INSTANCE_NAME', '')
+    if not (getattr(settings, 'DOWNLOAD_INFO_NOTE', False) and instance_name):
+        return ''
+    return '\n' + textwrap.fill(f'Generated on {instance_name}', width=70) + '\n'
 
 
 def strip_to_ascii(s):

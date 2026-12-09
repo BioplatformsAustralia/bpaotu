@@ -74,11 +74,21 @@ docker compose up
 
 There is no need to run `yarn start` on the host.
 
+### Preview machine
+
+A shared preview machine runs the development build exactly as above, so code fixes can be previewed without rebuilding images. The only differences are configuration:
+
+- Put the host reverse proxy `frontend/nginx/reverse-proxy.conf` in front of it for TLS, with `proxy_pass http://127.0.0.1:3000;` (the Vite dev server) and `server_name` set to the machine's hostname.
+- Set `VITE_ALLOWED_HOSTS` in `.env` to that hostname (comma separated for several). Vite otherwise blocks requests whose Host isn't localhost or an IP.
+- In `.env_local`, set `ENABLE_AUTH=0` so no OAuth configuration is needed. Every visitor is then logged in as the development user, and `DEBUG` error pages show tracebacks, so keep the machine on the internal network (or restrict access with `allow`/`deny` in the reverse proxy).
+- Point `MAIL_SERVER_HOST`/`alert_email` somewhere harmless and don't use production secrets.
+- Set `INSTANCE_NAME=<name>` and `DOWNLOAD_INFO_NOTE=1` in `.env_local` so that the `info.txt` in download packets (tabular, comparison and BLAST exports) ends with `Generated on <name>`. Other non-production instances can do the same with their own name (set on both the web app and the worker). `INSTANCE_NAME` does nothing on its own, so production can set it and leave `DOWNLOAD_INFO_NOTE` at its default of `0`.
+
 ### Production
 
 In production deployments, the TLS termination is performed by an external reverse proxy, so the production container listens on HTTP only.
 
-The production build can still be tested locally by using a reverse-proxy running on the host. An example reverse-proxy nginx config can be found at `frontend/nginx/reverse-proxy.conf`. To test HTTPS, use `mkcert` to generate self-signed certs for testing the production deployment, placing them in the location expected by the reverse proxy config.
+The production build can still be tested locally by using a reverse-proxy running on the host. An example reverse-proxy nginx config can be found at `frontend/nginx/reverse-proxy.conf` (the same config is used for the dev build on a preview machine, see below; only the `proxy_pass` upstream differs). To test HTTPS, use `mkcert` to generate self-signed certs for testing the production deployment, placing them in the location expected by the reverse proxy config.
 
 The build is handled by the `circleci-prodbuild.sh` script, but can be summarised as:
 
@@ -148,6 +158,10 @@ docker compose -f docker-compose.yml -f docker-compose.backup.yml run --rm resto
   `docker compose -f docker-compose-build.yml build dev worker frontend-dev`
 
 - Start all of the containers. Check comments in the `docker-compose.yml` file for ways to facilitate easier development. Worth mentioning are the `.:/app` bind-mount for the runserver service, so that the server restarts automatically with changed code during development, and the `./frontend/src` and `./frontend/public` bind-mounts for the frontend service, so that Vite hot-reloads changes to the React app.
+
+  The celeryworker service bind-mounts `./bpaotu` and runs under `watchmedo auto-restart`, so the worker (and celery beat) restarts when Python code changes. This is a warm shutdown: a task that is running when a file changes gets 30 seconds to finish before it is killed. `watchdog` must be installed in the worker image, so rebuild the worker image (see above) if `docker compose up` reports that `watchmedo` is not found.
+
+  Published ports (`db` 5432, `runserver` 8080 and 8888, `frontend` 3000) are bound to `127.0.0.1` only. Docker-published ports bypass host firewalls, so binding to all interfaces would expose the database (with its default credentials) to the network. To reach the app on a remote machine, use an SSH tunnel (e.g. `ssh -L 3000:localhost:3000 <host>`) or a reverse proxy on that host.
 
   `docker compose up`
 
@@ -263,7 +277,7 @@ Not installing KronaTools won't cause the development environment to fail, but i
 
 The jupyter and ipython are included in the dev-requirements so that a jupyter notebook can be run in the Django app environment.
 
-- The default jupyter port (8888) is already exposed on the runserver service in `docker-compose.yml`
+- The default jupyter port (8888) is already exposed on the runserver service in `docker-compose.yml` (on `127.0.0.1` only)
 
 - Run the jupyter notebook server in the container. This will use the home directory of the runserver container as the notebook directory.
 
