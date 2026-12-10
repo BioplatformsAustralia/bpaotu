@@ -856,7 +856,8 @@ class DataImporter:
                         f"Unknown OTU hashes in taxonomy data: {null_count} rows could not be resolved")
 
                 # Build Taxonomy() from unique taxonomies + amplicon + traits in
-                # tmp_taxonomy_load
+                # tmp_taxonomy_load. OTUSampleOTU relies on there being exactly
+                # one Taxonomy row per combination of these columns.
                 sel = select(
                     [func.min(temp_table.c.id), temp_table.c.amplicon_id, temp_table.c.traits] +
                     [getattr(temp_table.c, name) for name in taxonomy_key_id_names]
