@@ -766,7 +766,8 @@ def otuexport_submission(request):
     submission_id = request.GET['submission_id']
     submission = Submission(submission_id)
     state = submission.status
-    timestamps = timestamps_relative(json.loads(submission.timestamps))
+    # empty until the setup task has run; timestamps_relative handles that, json.loads doesn't
+    timestamps = timestamps_relative(submission.timestamps)
 
     # look for an active task with the submission_id in the task args
     active_tasks = get_active_celery_tasks()
