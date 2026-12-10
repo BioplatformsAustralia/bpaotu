@@ -809,6 +809,11 @@ def otuexport_submission(request):
         response['submission']['error'] = submission.error
         tasks.cleanup_otuexport(submission_id)
 
+    elif state in (None, '', 'init'):
+        # Queued or between the setup and run tasks: no worker holds the task yet, so it
+        # won't show up as active. Keep polling until the run task sets 'processing'.
+        response['submission']['state'] = 'init'
+
     elif not task_found:
         response['submission']['state'] = 'error'
         response['submission']['error'] = 'Server-side error. It is possible that the result set is too large! Please run a search with fewer samples.'
