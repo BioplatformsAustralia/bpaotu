@@ -221,6 +221,7 @@ def submit_sample_comparison_params_changed(submission_id, query, umap_params_st
     # - if the new query is different then determine if it would change the result set
     #   - if not, then just rebuild the contextual and redo umap points
     #   - if so, then do a full new run
+    #   - also do a full new run if there are no results to reuse (they are removed if the last run failed)
     if submission.query:
         logger.debug('resubmission has query')
         if submission.query == query:
@@ -233,12 +234,12 @@ def submit_sample_comparison_params_changed(submission_id, query, umap_params_st
             ids1 = get_sorted_sample_ids(params1)
             ids2 = get_sorted_sample_ids(params2)
 
-            if ids1 == ids2:
+            if ids1 == ids2 and _has_distance_matrix(submission):
                 logger.debug('different queries have the same samples')
                 # rebuild contextual data first then run comparison from umap stage
                 chain = run_sample_comparison_contextual.s() | run_sample_comparison_params_changed.s()
             else:
-                logger.debug('different queries have different samples')
+                logger.debug('different queries have different samples, or no results to reuse')
                 # run full submit_sample_comparison instead
                 return submit_sample_comparison.delay(submission_id, query, umap_params_string)
 
@@ -325,6 +326,10 @@ def cleanup_sample_comparison(submission_id):
     wrapper.cleanup()
 
     return submission_id
+
+def _has_distance_matrix(submission):
+    directory = submission.submission_directory
+    return bool(directory) and os.path.exists(os.path.join(directory, 'dist_matrix_braycurtis.json'))
 
 def _make_sample_comparison_wrapper(submission):
     return SampleComparisonWrapper(

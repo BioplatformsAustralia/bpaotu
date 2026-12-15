@@ -926,14 +926,24 @@ def blast_submission(request):
 
 
 def validate_umap_params(umap_params_string):
-    """Reject values the comparison tasks can't parse, as they would fail before reporting a status"""
+    """Reject values that would make the comparison tasks fail, as the reason wouldn't reach the user"""
     try:
         umap_params = json.loads(umap_params_string)
-        float(umap_params['min_dist'])
-        int(umap_params['n_neighbors'])
-        float(umap_params['spread'])
-    except (KeyError, TypeError, ValueError):
+        min_dist = float(umap_params['min_dist'])
+        n_neighbors = int(umap_params['n_neighbors'])
+        spread = float(umap_params['spread'])
+    except (KeyError, TypeError, ValueError, OverflowError):
         raise OTUError('Invalid UMAP parameters: min_dist and spread must be numbers, n_neighbors a whole number')
+
+    errors = []
+    if n_neighbors < 2:
+        errors.append('n_neighbors must be at least 2')
+    if not (math.isfinite(spread) and spread > 0):
+        errors.append('spread must be greater than 0')
+    elif not 0 <= min_dist <= spread:
+        errors.append('min_dist must be between 0 and spread')
+    if errors:
+        raise OTUError(*errors)
 
 
 @require_oauth
