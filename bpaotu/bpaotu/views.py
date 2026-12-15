@@ -962,8 +962,12 @@ def submit_comparison(request):
             track_event = 'otu_sample_comparison'
 
         # resubmission with changed params
-        # this task resets redis fields so polling restarts cleanly
+        # reset here and not only in the task: until a worker picks it up, polling would still
+        # see the previous run's 'complete' and show its results as the new ones
         else:
+            submission = Submission(submission_id)
+            submission.reset()
+            submission.status = 'reload'
             task = tasks.submit_sample_comparison_params_changed
             track_event = 'otu_sample_comparison_changed_params'
 
