@@ -28,9 +28,18 @@ def get_hash(conn):
     return m.digest()
 
 def update_from_ckan():
+    # This makes its own engine, so it has to dispose of it: otherwise the
+    # engine's pooled connection stays open, idle, until the engine is garbage
+    # collected, and the worker gains another one every periodic run.
+    engine = make_engine()
+    try:
+        _update_from_ckan(engine)
+    finally:
+        engine.dispose()
+
+def _update_from_ckan(engine):
     logger.info("Searching CKAN for metagenome data")
     remote = make_ckan_remote()
-    engine = make_engine()
 
     n_total = 0
     any_db_change = False
