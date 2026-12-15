@@ -769,9 +769,7 @@ def otuexport_submission(request):
     # empty until the setup task has run; timestamps_relative handles that, json.loads doesn't
     timestamps = timestamps_relative(submission.timestamps)
 
-    # look for an active task with the submission_id in the task args
-    active_tasks = get_active_celery_tasks()
-    task_found = any(submission_id in task["args"] for task in active_tasks)
+    task_found = is_submission_task_active(submission_id)
 
     response = {
         'success': True,
@@ -814,7 +812,7 @@ def otuexport_submission(request):
         # won't show up as active. Keep polling until the run task sets 'processing'.
         response['submission']['state'] = 'init'
 
-    elif not task_found:
+    elif task_found is False:
         response['submission']['state'] = 'error'
         response['submission']['error'] = 'Server-side error. It is possible that the result set is too large! Please run a search with fewer samples.'
         tasks.cleanup_otuexport(submission_id)
@@ -1054,9 +1052,7 @@ def comparison_submission(request):
     state = submission.status
     timestamps = timestamps_relative(submission.timestamps)
 
-    # look for an active task with the submission_id in the task args
-    active_tasks = get_active_celery_tasks()
-    task_found = any(submission_id in task["args"] for task in active_tasks)
+    task_found = is_submission_task_active(submission_id)
 
     results = { 'ordination': {}, 'contextual': {} }
     response = {
@@ -1102,7 +1098,7 @@ def comparison_submission(request):
         response['submission']['error'] = submission.error
         tasks.cleanup_sample_comparison(submission_id)
 
-    elif not task_found:
+    elif task_found is False:
         error = submission.error or (
             'Server-side error. It is possible that the result set is too large! Please run a search with fewer samples.'
         )
@@ -1642,10 +1638,16 @@ def timestamps_duration(json_timestamps):
     duration = timestamps[-1]['complete'] - timestamps[0]['init']
     return round(duration, 2)
 
-def get_active_celery_tasks():
-    inspector = current_app.control.inspect()
-    active_tasks = inspector.active()
-    return [task for tasks in active_tasks.values() for task in tasks]
+def is_submission_task_active(submission_id):
+    """
+    Whether a worker is running a task with the submission_id in its args.
+    Returns None if no worker replied (stopped, restarting or slow), as the task may still be running
+    """
+    active_tasks = current_app.control.inspect().active()
+    if active_tasks is None:
+        return None
+
+    return any(submission_id in task["args"] for tasks in active_tasks.values() for task in tasks)
 
 def track(request, event, args=None):
     """Tracks an event in Mixpanel if enabled."""
