@@ -5,7 +5,7 @@ import json
 import logging
 
 from django.conf import settings
-from contextlib import suppress
+from contextlib import closing, suppress
 from urllib.parse import urljoin
 
 from .base_task_wrapper import BaseTaskWrapper
@@ -43,7 +43,7 @@ class OtuExportWrapper(BaseTaskWrapper):
         with suppress(PermissionError):
             os.makedirs(settings.OTU_EXPORT_PATH, exist_ok=True)
 
-        with open(result_path, 'wb') as fd:
+        with closing(zf), open(result_path, 'wb') as fd:
             for chunk in zf:
                 fd.write(chunk)
 

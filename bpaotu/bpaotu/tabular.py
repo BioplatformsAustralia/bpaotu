@@ -160,9 +160,24 @@ def fasta_rows(query):
 def tabular_zip_file_generator(params, onlyContextual):
     taxonomy_source_id = params.taxonomy_filter.get_rank_equality_value(0)
     assert taxonomy_source_id != None
+    return _tabular_zip_stream(params, onlyContextual, taxonomy_source_id)
+
+def _tabular_zip_stream(params, onlyContextual, taxonomy_source_id):
+    # A generator, so the query session stays open while the zip is read:
+    # zf.write_iter() only stores the row iterators, which run their queries
+    # as the zip streams. The with block exits when the stream ends or when
+    # the consumer closes the generator (Django does, including when the
+    # client disconnects), so no connection is left idle in transaction.
     zf = zipstream.ZipFile(mode='w', compression=zipstream.ZIP_DEFLATED)
+    with SampleQuery(params) as query:
+        _add_tabular_files(zf, query, params, onlyContextual, taxonomy_source_id)
+        yield from zf
+
+def _add_tabular_files(zf, query, params, onlyContextual, taxonomy_source_id):
+    # The ontology lookups here are all made up front, so these sessions can
+    # close before the zip is streamed
     rank1_ontology_class = taxonomy_ontology_classes[1]
-    with SampleQuery(params) as query, OntologyInfo() as info, TaxonomyOptions() as options:
+    with OntologyInfo() as info, TaxonomyOptions() as options:
         taxonomy_labels_by_source = info.get_taxonomy_labels()
         zf.write_iter('contextual.csv', contextual_csv(query.matching_samples()))
         zf.writestr('info.txt', info_text(params))
@@ -206,7 +221,6 @@ def tabular_zip_file_generator(params, onlyContextual):
                     filename,
                     sample_otu_csv_rows(taxonomy_labels, ids_to_names, q)
                 )
-        return zf
 
 def krona_source_file_generator(tmpdir, params, krona_params_hash):
     krona_source_data_filename = os.path.join(tmpdir, "krona.tsv")
