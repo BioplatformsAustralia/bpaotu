@@ -12,7 +12,7 @@ from .contextual import contextual_definitions
 from .params import param_to_filters, selected_contextual_filters
 from .query import OntologyInfo, SampleQuery
 from .submission import Submission
-from .task_utils import NumpyEncoder
+from .task_utils import NumpyEncoder, stop_if_superseded
 from .util import download_info_note
 
 import numpy as np
@@ -39,6 +39,16 @@ class SampleComparisonWrapper(BaseTaskWrapper):
             self._param_spread = float(umap_params['spread'])
         else:
             self._log('warn', "SampleComparisonWrapper `umap_params_string` parameter is None")
+
+    def _status_update(self, submission, text):
+        # every step starts with a status update, so this also stops a run that a cancel couldn't kill
+        stop_if_superseded(submission)
+        super()._status_update(submission, text)
+
+    def _cancel(self):
+        # tasks that are still queued can't be killed; this makes them stop when a worker picks them up
+        Submission(self._submission_id).run_id = 'cancelled'
+        return super()._cancel()
 
     def run_contextual_only(self):
         self._run_contextual_only()
