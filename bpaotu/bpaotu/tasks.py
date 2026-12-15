@@ -202,6 +202,11 @@ def _make_blast_wrapper(submission):
 def submit_sample_comparison(submission_id, query, umap_params_string):
     submission = Submission.create(submission_id)
 
+    # For a rerun, remove the previous search's results before storing the new query. Otherwise, if this
+    # run is cancelled, the next one would take them for results of the new query and reuse them.
+    if submission.query:
+        _make_sample_comparison_wrapper(submission).cleanup()
+
     submission.status = 'init'
     submission.query = query
     submission.umap_params_string = umap_params_string
@@ -234,7 +239,7 @@ def submit_sample_comparison_params_changed(submission_id, query, umap_params_st
             ids1 = get_sorted_sample_ids(params1)
             ids2 = get_sorted_sample_ids(params2)
 
-            if ids1 == ids2 and _has_distance_matrix(submission):
+            if ids1 == ids2 and _has_comparison_results(submission):
                 logger.debug('different queries have the same samples')
                 # rebuild contextual data first then run comparison from umap stage
                 chain = run_sample_comparison_contextual.s() | run_sample_comparison_params_changed.s()
@@ -327,9 +332,10 @@ def cleanup_sample_comparison(submission_id):
 
     return submission_id
 
-def _has_distance_matrix(submission):
+def _has_comparison_results(submission):
+    # ordination.json is written after the distance matrices, so it is missing if a run was cancelled partway
     directory = submission.submission_directory
-    return bool(directory) and os.path.exists(os.path.join(directory, 'dist_matrix_braycurtis.json'))
+    return bool(directory) and os.path.exists(os.path.join(directory, 'ordination.json'))
 
 def _make_sample_comparison_wrapper(submission):
     return SampleComparisonWrapper(
