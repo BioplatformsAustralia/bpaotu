@@ -1039,7 +1039,8 @@ def _sample_otu_indexes(prefix):
 # Per sample, the OTU counts summed over each taxonomy. This groups by
 # taxonomy_id rather than by the taxonomy's rank, amplicon and traits columns:
 # the importer creates exactly one Taxonomy row per distinct combination of
-# those columns, so the groups are the same, but the rows sorted to make them
+# those columns (check_taxonomies_unique() fails the ingest otherwise), so
+# the groups are the same, but the rows sorted to make them
 # are less than half the width. The refresh sorts every (sample, OTU,
 # taxonomy) row and that sort spills to disk, so this more than halves the
 # temp space it needs: about 35GB instead of 76GB with ~120M sample_otu rows.
