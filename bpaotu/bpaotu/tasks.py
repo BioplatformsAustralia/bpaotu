@@ -202,6 +202,11 @@ def _make_blast_wrapper(submission):
 def submit_sample_comparison(submission_id, query, umap_params_string):
     submission = Submission.create(submission_id)
 
+    # For a rerun, remove the previous search's results before storing the new query. Otherwise, if this
+    # run is cancelled, the next one would take them for results of the new query and reuse them.
+    if submission.query:
+        _make_sample_comparison_wrapper(submission).cleanup()
+
     submission.status = 'init'
     submission.query = query
     submission.umap_params_string = umap_params_string
@@ -221,6 +226,7 @@ def submit_sample_comparison_params_changed(submission_id, query, umap_params_st
     # - if the new query is different then determine if it would change the result set
     #   - if not, then just rebuild the contextual and redo umap points
     #   - if so, then do a full new run
+    #   - also do a full new run if there are no results to reuse (they are removed if the last run failed)
     if submission.query:
         logger.debug('resubmission has query')
         if submission.query == query:
@@ -233,12 +239,12 @@ def submit_sample_comparison_params_changed(submission_id, query, umap_params_st
             ids1 = get_sorted_sample_ids(params1)
             ids2 = get_sorted_sample_ids(params2)
 
-            if ids1 == ids2:
+            if ids1 == ids2 and _has_comparison_results(submission):
                 logger.debug('different queries have the same samples')
                 # rebuild contextual data first then run comparison from umap stage
                 chain = run_sample_comparison_contextual.s() | run_sample_comparison_params_changed.s()
             else:
-                logger.debug('different queries have different samples')
+                logger.debug('different queries have different samples, or no results to reuse')
                 # run full submit_sample_comparison instead
                 return submit_sample_comparison.delay(submission_id, query, umap_params_string)
 
@@ -282,6 +288,10 @@ def run_sample_comparison_contextual(submission_id):
     wrapper = _make_sample_comparison_wrapper(submission)
     wrapper.run_contextual_only()
 
+    # back to a queued rerun until run_sample_comparison_params_changed starts
+    submission.reset()
+    submission.status = 'reload'
+
     return submission_id
 
 @shared_task
@@ -295,6 +305,7 @@ def run_sample_comparison_params_changed(submission_id):
         # note that we run the setup task again to ensure the directory exists
         logger.warning(f"Params-changed run failed, falling back to full run for submission {submission_id}")
 
+        submission.reset()
         chain = setup_sample_comparison.s() | run_sample_comparison.s()
         chain(submission_id)
 
@@ -320,6 +331,11 @@ def cleanup_sample_comparison(submission_id):
     wrapper.cleanup()
 
     return submission_id
+
+def _has_comparison_results(submission):
+    # ordination.json is written after the distance matrices, so it is missing if a run was cancelled partway
+    directory = submission.submission_directory
+    return bool(directory) and os.path.exists(os.path.join(directory, 'ordination.json'))
 
 def _make_sample_comparison_wrapper(submission):
     return SampleComparisonWrapper(

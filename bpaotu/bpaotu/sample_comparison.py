@@ -18,6 +18,9 @@ from .util import download_info_note
 import numpy as np
 import pandas as pd
 
+# UMAP fails with 2 or 3 samples, and a single sample has nothing to be compared with
+MIN_SAMPLES = 4
+
 
 class SampleComparisonWrapper(BaseTaskWrapper):
     def __init__(self, submission_id, query, status, umap_params_string):
@@ -116,6 +119,17 @@ class SampleComparisonWrapper(BaseTaskWrapper):
         df = self._build_abundance_dataframe()
 
         nunique_sample_id, nunique_otu_id, estimated_mb = self._estimate_pivot_size(df)
+
+        if nunique_sample_id < MIN_SAMPLES:
+            # set the error first so that a poll can't see the status without its message
+            submission.error = (
+                f'Search matches only {nunique_sample_id} sample{"" if nunique_sample_id == 1 else "s"}. '
+                f'A comparison needs at least {MIN_SAMPLES} samples.<br />Please choose a broader search.'
+            )
+            self._status_update(submission, 'error')
+
+            return False
+
         check = self._check_result_size_ok(estimated_mb)
 
         if not check['valid']:

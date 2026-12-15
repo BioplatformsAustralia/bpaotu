@@ -929,6 +929,27 @@ def blast_submission(request):
     return JsonResponse(response)
 
 
+def validate_umap_params(umap_params_string):
+    """Reject values that would make the comparison tasks fail, as the reason wouldn't reach the user"""
+    try:
+        umap_params = json.loads(umap_params_string)
+        min_dist = float(umap_params['min_dist'])
+        n_neighbors = int(umap_params['n_neighbors'])
+        spread = float(umap_params['spread'])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise OTUError('Invalid UMAP parameters: min_dist and spread must be numbers, n_neighbors a whole number')
+
+    errors = []
+    if n_neighbors < 2:
+        errors.append('n_neighbors must be at least 2')
+    if not (math.isfinite(spread) and spread > 0):
+        errors.append('spread must be greater than 0')
+    elif not 0 <= min_dist <= spread:
+        errors.append('min_dist must be between 0 and spread')
+    if errors:
+        raise OTUError(*errors)
+
+
 @require_oauth
 @require_POST
 def submit_comparison(request):
@@ -942,6 +963,7 @@ def submit_comparison(request):
         # - if a submission_id is passed, then this means that this is a resubmission to calculate with new umap_params
         query = request.POST.get('query')
         umap_params_string = request.POST.get('umap_params', "{}")
+        validate_umap_params(umap_params_string)
         submission_id = request.POST.get('submission_id')
 
         # new submission
@@ -954,8 +976,12 @@ def submit_comparison(request):
             track_event = 'otu_sample_comparison'
 
         # resubmission with changed params
-        # this task resets redis fields so polling restarts cleanly
+        # reset here and not only in the task: until a worker picks it up, polling would still
+        # see the previous run's 'complete' and show its results as the new ones
         else:
+            submission = Submission(submission_id)
+            submission.reset()
+            submission.status = 'reload'
             task = tasks.submit_sample_comparison_params_changed
             track_event = 'otu_sample_comparison_changed_params'
 
@@ -1093,6 +1119,11 @@ def comparison_submission(request):
         # tasks.cleanup_sample_comparison(submission_id)
         
         track(request, "otu_sample_comparison_complete")
+
+    elif state in (None, '', 'init') or (state == 'reload' and not timestamps):
+        # Queued or between two tasks: no worker holds the task yet, so it won't show up as active.
+        # 'reload' is also set while a rerun is working, but by then it has timestamps.
+        response['submission']['state'] = state or 'init'
 
     elif state == 'error':
         response['submission']['error'] = submission.error
