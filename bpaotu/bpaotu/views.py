@@ -925,6 +925,17 @@ def blast_submission(request):
     return JsonResponse(response)
 
 
+def validate_umap_params(umap_params_string):
+    """Reject values the comparison tasks can't parse, as they would fail before reporting a status"""
+    try:
+        umap_params = json.loads(umap_params_string)
+        float(umap_params['min_dist'])
+        int(umap_params['n_neighbors'])
+        float(umap_params['spread'])
+    except (KeyError, TypeError, ValueError):
+        raise OTUError('Invalid UMAP parameters: min_dist and spread must be numbers, n_neighbors a whole number')
+
+
 @require_oauth
 @require_POST
 def submit_comparison(request):
@@ -938,6 +949,7 @@ def submit_comparison(request):
         # - if a submission_id is passed, then this means that this is a resubmission to calculate with new umap_params
         query = request.POST.get('query')
         umap_params_string = request.POST.get('umap_params', "{}")
+        validate_umap_params(umap_params_string)
         submission_id = request.POST.get('submission_id')
 
         # new submission
@@ -1091,6 +1103,11 @@ def comparison_submission(request):
         # tasks.cleanup_sample_comparison(submission_id)
         
         track(request, "otu_sample_comparison_complete")
+
+    elif state in (None, '', 'init') or (state == 'reload' and not timestamps):
+        # Queued or between two tasks: no worker holds the task yet, so it won't show up as active.
+        # 'reload' is also set while a rerun is working, but by then it has timestamps.
+        response['submission']['state'] = state or 'init'
 
     elif state == 'error':
         response['submission']['error'] = submission.error

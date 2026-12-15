@@ -282,6 +282,10 @@ def run_sample_comparison_contextual(submission_id):
     wrapper = _make_sample_comparison_wrapper(submission)
     wrapper.run_contextual_only()
 
+    # back to a queued rerun until run_sample_comparison_params_changed starts
+    submission.reset()
+    submission.status = 'reload'
+
     return submission_id
 
 @shared_task
@@ -295,6 +299,7 @@ def run_sample_comparison_params_changed(submission_id):
         # note that we run the setup task again to ensure the directory exists
         logger.warning(f"Params-changed run failed, falling back to full run for submission {submission_id}")
 
+        submission.reset()
         chain = setup_sample_comparison.s() | run_sample_comparison.s()
         chain(submission_id)
 
