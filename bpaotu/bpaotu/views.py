@@ -971,7 +971,7 @@ def submit_comparison(request):
         # the submit task will create the Submission in cache and start the rest of the task
         if not submission_id:
             submission_id = str(uuid.uuid4())
-            Submission.create(submission_id)
+            submission = Submission.create(submission_id)
             task = tasks.submit_sample_comparison
             track_event = 'otu_sample_comparison'
 
@@ -985,7 +985,10 @@ def submit_comparison(request):
             task = tasks.submit_sample_comparison_params_changed
             track_event = 'otu_sample_comparison_changed_params'
 
-        task.delay(submission_id, query, umap_params_string)
+        # record which run is the latest, so that tasks left over from an earlier one stop
+        run_id = str(uuid.uuid4())
+        submission.run_id = run_id
+        task.apply_async((submission_id, query, umap_params_string), task_id=run_id)
 
         track(request, track_event, search_params_track_args(params))
 

@@ -21,6 +21,7 @@ from .query import SampleQuery
 from .sample_meta import update_from_ckan
 from .sample_comparison import SampleComparisonWrapper
 from .submission import Submission
+from .task_utils import stop_if_superseded
 
 
 logger = logging.getLogger('bpaotu')
@@ -201,6 +202,7 @@ def _make_blast_wrapper(submission):
 @shared_task()
 def submit_sample_comparison(submission_id, query, umap_params_string):
     submission = Submission.create(submission_id)
+    stop_if_superseded(submission)
 
     # For a rerun, remove the previous search's results before storing the new query. Otherwise, if this
     # run is cancelled, the next one would take them for results of the new query and reuse them.
@@ -220,6 +222,7 @@ def submit_sample_comparison(submission_id, query, umap_params_string):
 @shared_task()
 def submit_sample_comparison_params_changed(submission_id, query, umap_params_string):
     submission = Submission(submission_id)
+    stop_if_superseded(submission)
 
     # check if submission already has a query associated (there's a chance this could be run with a fresh query)
     # - if the new query is the same then just redo umap points
@@ -263,6 +266,7 @@ def submit_sample_comparison_params_changed(submission_id, query, umap_params_st
 @shared_task
 def setup_sample_comparison(submission_id):
     submission = Submission(submission_id)
+    stop_if_superseded(submission)
     wrapper = _make_sample_comparison_wrapper(submission)
     wrapper.setup()
 
@@ -271,6 +275,7 @@ def setup_sample_comparison(submission_id):
 @shared_task
 def run_sample_comparison(submission_id):
     submission = Submission(submission_id)
+    stop_if_superseded(submission)
     wrapper = _make_sample_comparison_wrapper(submission)
     try:
         wrapper.run()
@@ -285,9 +290,11 @@ def run_sample_comparison(submission_id):
 @shared_task
 def run_sample_comparison_contextual(submission_id):
     submission = Submission(submission_id)
+    stop_if_superseded(submission)
     wrapper = _make_sample_comparison_wrapper(submission)
     wrapper.run_contextual_only()
 
+    stop_if_superseded(submission)
     # back to a queued rerun until run_sample_comparison_params_changed starts
     submission.reset()
     submission.status = 'reload'
@@ -297,10 +304,14 @@ def run_sample_comparison_contextual(submission_id):
 @shared_task
 def run_sample_comparison_params_changed(submission_id):
     submission = Submission(submission_id)
+    stop_if_superseded(submission)
     wrapper = _make_sample_comparison_wrapper(submission)
     try:
         wrapper.run_params_changed()
     except FileNotFoundError as e:
+        # a newer run may have removed the files
+        stop_if_superseded(submission)
+
         # fallback to normal run_sample_comparison if file (or directory) is not found
         # note that we run the setup task again to ensure the directory exists
         logger.warning(f"Params-changed run failed, falling back to full run for submission {submission_id}")
