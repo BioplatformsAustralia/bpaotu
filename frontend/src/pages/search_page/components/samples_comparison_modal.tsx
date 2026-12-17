@@ -269,12 +269,12 @@ const SamplesComparisonModal = () => {
     const showRunComparison = !showRunNewComparison
 
     if (isLoading) {
-      // if a different button is required
-      if (showRunNewComparison) {
-        return <Button onClick={cancelComparison}>Cancel</Button>
-      } else {
-        return <Button onClick={cancelComparison}>Cancel</Button>
-      }
+      // there is nothing to cancel until the first run has been given a submission id
+      return (
+        <Button onClick={cancelComparisonAction} disabled={!submissionId}>
+          Cancel
+        </Button>
+      )
     }
 
     return (

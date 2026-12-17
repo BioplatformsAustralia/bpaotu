@@ -36,6 +36,12 @@ def generate_biom_file(query, comment):
 
 
 def biom_zip_file_generator(params, timestamp):
+    stream = _biom_zip_stream(params, timestamp)
+    next(stream)  # run the setup now; see tabular.tabular_zip_file_generator()
+    return stream
+
+
+def _biom_zip_stream(params, timestamp):
     # A generator, so the session stays open while the zip is read; see
     # tabular._tabular_zip_stream().
     zf = zipstream.ZipFile(mode='w', compression=zipstream.ZIP_DEFLATED)
@@ -43,6 +49,7 @@ def biom_zip_file_generator(params, timestamp):
         zf.write_iter(
             params.filename(timestamp, '.biom'),
             (s.encode('utf8') for s in generate_biom_file(query, params.describe())))
+        yield  # setup is done, see biom_zip_file_generator()
         yield from zf
 
 
