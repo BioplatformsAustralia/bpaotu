@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 import json
+import shutil
 import tempfile
 
 from django.conf import settings
