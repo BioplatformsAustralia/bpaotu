@@ -1,4 +1,5 @@
 from collections import OrderedDict
+from contextlib import closing
 import datetime
 import itertools
 import json
@@ -35,20 +36,21 @@ def generate_biom_file(query, comment):
 
 
 def biom_zip_file_generator(params, timestamp):
+    # A generator, so the session stays open while the zip is read; see
+    # tabular._tabular_zip_stream().
     zf = zipstream.ZipFile(mode='w', compression=zipstream.ZIP_DEFLATED)
     with SampleQuery(params) as query:
         zf.write_iter(
             params.filename(timestamp, '.biom'),
             (s.encode('utf8') for s in generate_biom_file(query, params.describe())))
-    return zf
+        yield from zf
 
 
 def save_biom_zip_file(params, dir='/data'):
     timestamp = make_timestamp()
 
     filename = os.path.join(dir, params.filename(timestamp, '.biom.zip'))
-    zf = biom_zip_file_generator(params, timestamp)
-    with open(filename, 'wb') as f:
+    with closing(biom_zip_file_generator(params, timestamp)) as zf, open(filename, 'wb') as f:
         for data in zf:
             f.write(data)
     return filename

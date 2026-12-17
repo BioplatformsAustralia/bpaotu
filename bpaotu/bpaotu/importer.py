@@ -135,6 +135,23 @@ def otu_hash(code, amplicon_id):
     return md5('{},{}'.format(code, amplicon_id).encode('ascii')).digest()
 
 
+def parse_revision_date(value):
+    """
+    Parse an ingest revision date, which must be exactly YYYY-MM-DD.
+
+    strptime alone accepts e.g. "2026-1-5", so the parsed date is also checked
+    against the input to reject anything that isn't in canonical form.
+    """
+    try:
+        parsed = datetime.datetime.strptime(value, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        parsed = None
+    if parsed is None or parsed.isoformat() != value:
+        raise ValueError(
+            "revision_date must be a date in the form YYYY-MM-DD, got {!r}".format(value))
+    return parsed
+
+
 from contextlib import contextmanager
 @contextmanager
 def tmp_csv_file():
@@ -301,6 +318,11 @@ class DataImporter:
     ])
 
     def __init__(self, import_base, revision_date, has_sql_context=False, force_fetch=True, vacuum_analyze=False, unlogged_load=False):
+        # Check this before touching the database, so a mistyped command line
+        # (e.g. a missing space that runs the date into the next option) stops
+        # here, not when the metadata is written at the end of the ingest
+        self._revision_date = parse_revision_date(revision_date)
+
         # Prevent xlrd from using defusedxml
         # https://stackoverflow.com/a/65131301
         #
@@ -321,7 +343,6 @@ class DataImporter:
         self._import_base = import_base
         self._methodology = 'v1'
         self._analysis_url = ''
-        self._revision_date = revision_date
         self._has_sql_context = has_sql_context
         self._force_fetch = force_fetch
         self._vacuum_analyze = vacuum_analyze
@@ -571,7 +592,7 @@ class DataImporter:
         self._session.add(ImportMetadata(
             methodology=self._methodology,
             analysis_url=self._analysis_url,
-            revision_date=datetime.datetime.strptime(self._revision_date, "%Y-%m-%d").date(),
+            revision_date=self._revision_date,
             imported_at=datetime.date.today(),
             uuid=str(uuid.uuid4()),
             sampleotu_count=self._session.query(SampleOTU).count(),
