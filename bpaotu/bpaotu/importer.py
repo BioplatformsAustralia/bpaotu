@@ -1334,6 +1334,10 @@ class DataImporter:
         return float(v)
 
     def refresh_otu_sample_otu(self):
+        # Already checked when the taxonomies were created; check again in case
+        # anything has added or changed taxonomies since then
+        logger.info("Checking taxonomies are still unique")
+        check_taxonomies_unique(self._session)
         refresh_materialized_view(self._session, str(OTUSampleOTU.__table__))
         # refresh_materialized_view() doesn't commit. Without this the session
         # stays idle in transaction, holding locks on the view and the tables
