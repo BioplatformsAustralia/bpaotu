@@ -168,6 +168,27 @@ def is_metaxa_otu(code):
     return code.startswith('mxa_')
 
 
+def check_taxonomies_unique(conn):
+    """
+    Raise DataImportError if two Taxonomy rows have the same ranks, amplicon
+    and traits. OTUSampleOTU sums the counts for each taxonomy_id, so it only
+    gives one row per combination of those columns, with the full counts, if
+    each combination has a single Taxonomy row. Two rows with NULL traits
+    count as the same, as they do in a GROUP BY.
+    """
+    key_columns = [Taxonomy.__table__.c[name]
+                   for name in ['amplicon_id', 'traits'] + taxonomy_key_id_names]
+    duplicated = (select(key_columns)
+                  .group_by(*key_columns)
+                  .having(func.count() > 1)
+                  .alias('duplicated'))
+    count = conn.execute(select([func.count()]).select_from(duplicated)).scalar()
+    if count:
+        raise DataImportError(
+            f"{count} combinations of taxonomy ranks, amplicon and traits have more "
+            "than one Taxonomy row; OTUSampleOTU needs exactly one of each")
+
+
 class FastaRowsIterator:
     hash_re = re.compile(r'^[a-fA-F0-9]{32}$') # md5
     code_re = re.compile(r'^[GATCN]+$')
@@ -877,7 +898,9 @@ class DataImporter:
                         f"Unknown OTU hashes in taxonomy data: {null_count} rows could not be resolved")
 
                 # Build Taxonomy() from unique taxonomies + amplicon + traits in
-                # tmp_taxonomy_load
+                # tmp_taxonomy_load. OTUSampleOTU relies on there being exactly
+                # one Taxonomy row per combination of these columns, which is
+                # checked below.
                 sel = select(
                     [func.min(temp_table.c.id), temp_table.c.amplicon_id, temp_table.c.traits] +
                     [getattr(temp_table.c, name) for name in taxonomy_key_id_names]
@@ -888,6 +911,8 @@ class DataImporter:
                         ['id', 'amplicon_id','traits'] + taxonomy_key_id_names,
                         sel)
                 )
+                logger.info("Checking taxonomies are unique")
+                check_taxonomies_unique(conn)
                 # Resolve the OTU id of each staged row from otu_hash_lookup,
                 # which by now holds both sequenced and metaxa OTUs.
                 lookup_table = Table(
@@ -1330,6 +1355,10 @@ class DataImporter:
         return float(v)
 
     def refresh_otu_sample_otu(self):
+        # Already checked when the taxonomies were created; check again in case
+        # anything has added or changed taxonomies since then
+        logger.info("Checking taxonomies are still unique")
+        check_taxonomies_unique(self._session)
         refresh_materialized_view(self._session, str(OTUSampleOTU.__table__))
         # refresh_materialized_view() doesn't commit. Without this the session
         # stays idle in transaction, holding locks on the view and the tables
