@@ -9,13 +9,16 @@ to CKAN by calling update_from_ckan()
 import logging
 import hashlib
 
+import requests
+from ckanapi.errors import CKANAPIError, ServerIncompatibleError
 from sqlalchemy import (update, select, insert)
+from sqlalchemy.exc import SQLAlchemyError
 from django.core.cache import caches
 
 from .otu import SampleMeta, SampleContext, make_engine
 from .site_images import make_ckan_remote
-from .metagenome import (get_package_sample_id, ckan_query_chunked,
-                         solr_query_mg_candidates)
+from .metagenome import (CKANsearchInconsistency, get_package_sample_id,
+                         ckan_query_chunked, solr_query_mg_candidates)
 
 logger = logging.getLogger("bpaotu")
 
@@ -41,68 +44,58 @@ def _update_from_ckan(engine):
     logger.info("Searching CKAN for metagenome data")
     remote = make_ckan_remote()
 
-    n_total = 0
-    any_db_change = False
-
-    # try to fetch from ckan first, then update afterwards in a transaction
+    # Fetch all the sample ids before touching the database, so that a failed
+    # or incomplete CKAN search leaves the existing flags as they are
     try:
-        def iter_chunks():
-            for chunk in ckan_query_chunked(remote, solr_query_mg_candidates):
-                yield [get_package_sample_id(pkg) for pkg in chunk['results']]
-        chunk_iter = iter_chunks()
+        sample_ids = {
+            get_package_sample_id(package)
+            for chunk in ckan_query_chunked(remote, solr_query_mg_candidates)
+            for package in chunk['results']}
     except (requests.exceptions.RequestException,
-            urllib3.exceptions.HTTPError,
-            urllib3.exceptions.NewConnectionError,
-            socket.gaierror) as e:
-        logger.error("CKAN error: %s", e, exc_info=True)
+            CKANAPIError,
+            ServerIncompatibleError,
+            CKANsearchInconsistency):
+        logger.exception("CKAN search failed, keeping the existing metagenome flags")
         return
 
-    # reset all has_metagenome flags, then apply per-chunk updates
-    with engine.begin() as conn:
-        h1 = get_hash(conn)
-        conn.execute(
-            update(SampleMeta)
-            .where(SampleMeta.has_metagenome == True)
-            .values(has_metagenome=False)
-        )
-        any_db_change = True
+    logger.info("Found %d samples on CKAN with metagenome data", len(sample_ids))
 
-    for sample_ids in chunk_iter:
-        n_total += len(sample_ids)
-        if not sample_ids:
-            continue
-
-        try:
-            with engine.begin() as conn:
-                stmt = (
-                    update(SampleMeta)
-                    .where(SampleMeta.sample_id.in_(sample_ids))
-                    .values(has_metagenome=True)
-                    .returning(SampleMeta.sample_id)
-                )
-                update_results = [r[0] for r in conn.execute(stmt).fetchall()]
-                remaining = set(sample_ids) - set(update_results)
-                if remaining:
-                    # There's no guarantee that sample ids in CKAN match those in
-                    # SampleContext, so only insert SampleMeta rows for sample ids we know
-                    # about.
-                    conn.execute(
-                        insert(SampleMeta).from_select(
-                            ['sample_id', 'has_metagenome'],
-                            select([SampleContext.id, True]).where(
-                                SampleContext.id.in_(remaining)
-                            )))
-
-                any_db_change = True
-        except Exception:
-            # Log and errors and continue to next chunk (avoids full-pipeline crash)
-            logger.exception("DB error while applying CKAN chunk - continuing...")
-            continue
-
-    logger.info("Found %d samples on CKAN with metagenome data", n_total)
-
-    if any_db_change:
+    # Replace the flags in one transaction, so that searches never see them
+    # half updated and a database error rolls back to the existing flags
+    try:
         with engine.begin() as conn:
+            h1 = get_hash(conn)
+            _replace_metagenome_flags(conn, sample_ids)
             h2 = get_hash(conn)
-        if h2 != h1:
-            caches['search_results'].clear()
+    except SQLAlchemyError:
+        logger.exception("Updating the metagenome flags failed, keeping the existing ones")
+        return
+
+    if h2 != h1:
+        caches['search_results'].clear()
+
+def _replace_metagenome_flags(conn, sample_ids):
+    conn.execute(
+        update(SampleMeta)
+        .where(SampleMeta.has_metagenome.is_(True))
+        .values(has_metagenome=False))
+
+    if not sample_ids:
+        return
+
+    updated = conn.execute(
+        update(SampleMeta)
+        .where(SampleMeta.sample_id.in_(sample_ids))
+        .values(has_metagenome=True)
+        .returning(SampleMeta.sample_id))
+    remaining = sample_ids - {row[0] for row in updated}
+
+    if remaining:
+        # There's no guarantee that sample ids in CKAN match those in
+        # SampleContext, so only insert SampleMeta rows for sample ids we know
+        # about.
+        conn.execute(
+            insert(SampleMeta).from_select(
+                ['sample_id', 'has_metagenome'],
+                select([SampleContext.id, True]).where(
+                    SampleContext.id.in_(remaining))))
