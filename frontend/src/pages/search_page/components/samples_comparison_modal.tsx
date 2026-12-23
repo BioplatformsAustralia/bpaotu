@@ -142,6 +142,7 @@ const SamplesComparisonModal = () => {
   const {
     isOpen,
     isLoading,
+    isSubmitting,
     isCancelled,
     selectedMethod,
     selectedFilter,
@@ -269,9 +270,10 @@ const SamplesComparisonModal = () => {
     const showRunComparison = !showRunNewComparison
 
     if (isLoading) {
-      // there is nothing to cancel until the first run has been given a submission id
+      // there is nothing to cancel until the server has accepted this run: until
+      // then, submissionId is missing or belongs to an earlier run
       return (
-        <Button onClick={cancelComparisonAction} disabled={!submissionId}>
+        <Button onClick={cancelComparisonAction} disabled={isSubmitting || !submissionId}>
           Cancel
         </Button>
       )

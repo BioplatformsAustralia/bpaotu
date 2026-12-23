@@ -292,6 +292,7 @@ const samplesComparisonModalReducer: Reducer<SampleComparisonModalState, AnyActi
     [runComparisonStarted as any]: (state, action: any) => ({
       ...state,
       isLoading: true,
+      isSubmitting: true,
       isCancelling: false,
       isCancelled: false,
       isFinished: false,
@@ -308,12 +309,14 @@ const samplesComparisonModalReducer: Reducer<SampleComparisonModalState, AnyActi
 
         return {
           ...state,
+          isSubmitting: false,
           submissions: [...state.submissions, lastSubmission],
         }
       },
       throw: (state, action: any) => ({
         ...state,
         isLoading: false,
+        isSubmitting: false,
         isFinished: false,
         status: 'error',
         errors: action.payload.msgs,
