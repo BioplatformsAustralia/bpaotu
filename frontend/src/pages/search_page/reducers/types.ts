@@ -106,6 +106,7 @@ export interface SearchPageState {
     isOpen: boolean
     isLoading: boolean
     isFinished: boolean
+    isSubmitting: boolean
     isCancelling: boolean
     isCancelled: boolean
     hasDirectory: boolean
@@ -260,6 +261,7 @@ export const searchPageInitialState: SearchPageState = {
     isOpen: false,
     isLoading: false,
     isFinished: false,
+    isSubmitting: false,
     isCancelling: false,
     isCancelled: false,
     hasDirectory: false,

@@ -1,4 +1,5 @@
 from celery import shared_task
+from celery.exceptions import MaxRetriesExceededError
 
 import os
 import time
@@ -8,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 import json
+import shutil
 import tempfile
 
 from django.conf import settings
@@ -380,7 +382,13 @@ def save_biom_file(submission_id):
     # submitted by the user which is a string and we parse it into a query again here.
     # At this point the params were already validated by the submit_to_galaxy view.
     params, _ = param_to_filters(submission.query)
-    biom_zip_file_name = save_biom_zip_file(params, tempfile.mkdtemp())
+    dir_name = tempfile.mkdtemp()
+    try:
+        biom_zip_file_name = save_biom_zip_file(params, dir_name)
+    except Exception:
+        # The chain stops here, so delete_biom_file() won't remove the folder
+        shutil.rmtree(dir_name, ignore_errors=True)
+        raise
     submission.biom_zip_file_name = biom_zip_file_name
 
     return submission_id
@@ -390,14 +398,19 @@ def create_history_with_file(submission_id):
     submission = Submission(submission_id)
     full_file_name = submission.biom_zip_file_name
 
-    galaxy = get_users_galaxy(submission.email)
-    history = galaxy.histories.create(submission.name)
-    history['annotation'] = submission.annotation
-    galaxy.histories.update(history)
-    submission.history_id = history.get('id')
+    try:
+        galaxy = get_users_galaxy(submission.email)
+        history = galaxy.histories.create(submission.name)
+        history['annotation'] = submission.annotation
+        galaxy.histories.update(history)
+        submission.history_id = history.get('id')
 
-    filename = os.path.split(full_file_name)[1]
-    file_id = galaxy.histories.upload_file(history.get('id'), full_file_name, filename, file_type='biom1')
+        filename = os.path.split(full_file_name)[1]
+        file_id = galaxy.histories.upload_file(history.get('id'), full_file_name, filename, file_type='biom1')
+    except Exception:
+        # The chain stops here, so delete_biom_file() won't run
+        _delete_biom_file(submission)
+        raise
 
     submission.file_id = file_id
 
@@ -407,31 +420,43 @@ def create_history_with_file(submission_id):
 def check_upload_status(self, submission_id):
     submission = Submission(submission_id)
 
-    galaxy = get_users_galaxy(submission.email)
-    state = galaxy.histories.get_file_state(submission.history_id, submission.file_id)
+    try:
+        galaxy = get_users_galaxy(submission.email)
+        state = galaxy.histories.get_file_state(submission.history_id, submission.file_id)
+    except Exception:
+        # The chain stops here, so delete_biom_file() won't run
+        _delete_biom_file(submission)
+        raise
     submission.upload_state = state
 
     finished = state in ('ok', 'error')
     if not finished:
-        self.retry(countdown=FILE_UPLOAD_STATUS_POLL_FREQUENCY)
+        try:
+            self.retry(countdown=FILE_UPLOAD_STATUS_POLL_FREQUENCY)
+        except MaxRetriesExceededError:
+            _delete_biom_file(submission)
+            raise
 
     return submission_id
 
 @shared_task
 def delete_biom_file(submission_id):
-    submission = Submission(submission_id)
+    _delete_biom_file(Submission(submission_id))
+
+    return submission_id
+
+def _delete_biom_file(submission):
+    # Removes the temporary folder that save_biom_file() made
     biom_file_name = submission.biom_zip_file_name
 
-    if not os.path.exists(biom_file_name):
+    if not biom_file_name or not os.path.exists(biom_file_name):
         logger.warning("Trying to delete biom file '%s', but it doesn't exist.", biom_file_name)
-        return submission_id
+        return
     dir_name = os.path.split(biom_file_name)[0]
     try:
         shutil.rmtree(dir_name)
     except Exception:
         logger.exception('Error when deleting biom zip file (%s)' % biom_file_name)
-
-    return submission_id
 
 
 upload_biom_to_history_chain = (

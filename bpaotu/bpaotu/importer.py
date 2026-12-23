@@ -370,6 +370,8 @@ class DataImporter:
         self._force_fetch = force_fetch
         self._vacuum_analyze = vacuum_analyze
         self._unlogged_load = unlogged_load
+        # Problems that don't stop the ingest, reported in the success email
+        self._notification_warnings = []
 
     def prep(self):
         # These are used exclusively for reporting back to CSIRO on the state of the ingest
@@ -1373,7 +1375,12 @@ class DataImporter:
         self._session.commit()
 
     def update_from_ckan(self):
-        update_from_ckan()
+        # A failure is logged rather than raised, so it doesn't fail the
+        # ingest, but the new schema starts with no metagenome flags
+        if not update_from_ckan():
+            self._notification_warnings.append(
+                "The CKAN update failed (see the log), so no samples are flagged as having "
+                "metagenome data until the next periodic CKAN update succeeds.")
 
     def _format_time_with_minutes(self, seconds):
         """Format time in seconds, adding minutes/seconds if >= 60 seconds."""
@@ -1462,9 +1469,12 @@ class DataImporter:
 
         try:
             if success:
-                subject = f"Data Ingest Completed Successfully - {total_time/60:.1f} minutes"
+                warnings = ''.join(f"Warning: {w}\n\n" for w in self._notification_warnings)
+                outcome = "With Warnings" if warnings else "Successfully"
+                subject = f"Data Ingest Completed {outcome} - {total_time/60:.1f} minutes"
                 intro = (
                     "Data ingest completed successfully\n\n"
+                    f"{warnings}"
                     f"Total time: {total_time:.1f} seconds ({total_time/60:.1f} minutes)\n\n"
                     "Phase timings:"
                 )

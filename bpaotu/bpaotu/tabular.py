@@ -160,7 +160,11 @@ def fasta_rows(query):
 def tabular_zip_file_generator(params, onlyContextual):
     taxonomy_source_id = params.taxonomy_filter.get_rank_equality_value(0)
     assert taxonomy_source_id != None
-    return _tabular_zip_stream(params, onlyContextual, taxonomy_source_id)
+    stream = _tabular_zip_stream(params, onlyContextual, taxonomy_source_id)
+    # Run the setup now, rather than when the zip is first read, so that the
+    # caller gets any error from it while it can still return an error response
+    next(stream)
+    return stream
 
 def _tabular_zip_stream(params, onlyContextual, taxonomy_source_id):
     # A generator, so the query session stays open while the zip is read:
@@ -171,6 +175,7 @@ def _tabular_zip_stream(params, onlyContextual, taxonomy_source_id):
     zf = zipstream.ZipFile(mode='w', compression=zipstream.ZIP_DEFLATED)
     with SampleQuery(params) as query:
         _add_tabular_files(zf, query, params, onlyContextual, taxonomy_source_id)
+        yield  # setup is done, see tabular_zip_file_generator()
         yield from zf
 
 def _add_tabular_files(zf, query, params, onlyContextual, taxonomy_source_id):
