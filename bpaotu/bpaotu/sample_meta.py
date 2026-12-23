@@ -31,12 +31,16 @@ def get_hash(conn):
     return m.digest()
 
 def update_from_ckan():
+    """
+    Set the has_metagenome flags from CKAN. Returns False if CKAN or the
+    database failed: the error is logged and the existing flags are kept.
+    """
     # This makes its own engine, so it has to dispose of it: otherwise the
     # engine's pooled connection stays open, idle, until the engine is garbage
     # collected, and the worker gains another one every periodic run.
     engine = make_engine()
     try:
-        _update_from_ckan(engine)
+        return _update_from_ckan(engine)
     finally:
         engine.dispose()
 
@@ -56,7 +60,7 @@ def _update_from_ckan(engine):
             ServerIncompatibleError,
             CKANsearchInconsistency):
         logger.exception("CKAN search failed, keeping the existing metagenome flags")
-        return
+        return False
 
     logger.info("Found %d samples on CKAN with metagenome data", len(sample_ids))
 
@@ -69,10 +73,11 @@ def _update_from_ckan(engine):
             h2 = get_hash(conn)
     except SQLAlchemyError:
         logger.exception("Updating the metagenome flags failed, keeping the existing ones")
-        return
+        return False
 
     if h2 != h1:
         caches['search_results'].clear()
+    return True
 
 def _replace_metagenome_flags(conn, sample_ids):
     conn.execute(
