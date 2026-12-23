@@ -23,8 +23,25 @@ LOOKUP_TABLE_KEY = 'CKAN_IMAGE_LOOKUP_TABLE'
 image_cache = caches['image_results']
 
 
+# Seconds to wait for CKAN to accept a connection, and then between bytes of
+# its response, so that a CKAN server that stops responding can't hang a web
+# request, the periodic metagenome update or the end of an ingest
+CKAN_REQUEST_TIMEOUT = (10, 120)
+
+
+class _CKANSession(requests.Session):
+    """A session whose requests time out unless they set their own timeout"""
+
+    def request(self, *args, **kwargs):
+        kwargs.setdefault('timeout', CKAN_REQUEST_TIMEOUT)
+        return super().request(*args, **kwargs)
+
+
 def make_ckan_remote():
-    return ckanapi.RemoteCKAN(settings.CKAN_SERVER['base_url'], apikey=settings.CKAN_SERVER['api_key'])
+    return ckanapi.RemoteCKAN(
+        settings.CKAN_SERVER['base_url'],
+        apikey=settings.CKAN_SERVER['api_key'],
+        session=_CKANSession())
 
 
 def _get_image_packages():
@@ -142,7 +159,8 @@ def fetch_image(package_id, resource_id):
         if content_type is None:
             return (None, content_type)
 
-        r = requests.get(img_url, headers={'Authorization': settings.CKAN_SERVER['api_key']})
+        r = requests.get(img_url, headers={'Authorization': settings.CKAN_SERVER['api_key']},
+                         timeout=CKAN_REQUEST_TIMEOUT)
         response_content_type = r.headers.get('content-type', '') or content_type
         if not response_content_type.startswith('image/'):
             logger.info("Skipping non-image response from CKAN: %s (%s)", img_url, response_content_type)
