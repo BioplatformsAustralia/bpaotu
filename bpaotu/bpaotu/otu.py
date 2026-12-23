@@ -1035,26 +1035,52 @@ taxonomy_rank_id_attrs = [getattr(Taxonomy, name) for name in taxonomy_key_id_na
 def _sample_otu_indexes(prefix):
     return [Index(prefix + name + '_idx', name) for name in taxonomy_key_id_names]
 
+
+# Per sample, the OTU counts summed over each taxonomy. This groups by
+# taxonomy_id rather than by the taxonomy's rank, amplicon and traits columns:
+# the importer creates exactly one Taxonomy row per distinct combination of
+# those columns (check_taxonomies_unique() fails the ingest otherwise), so the
+# groups are the same, but the rows sorted to make them are less than half the
+# width. That sort covers every (sample, OTU, taxonomy) row and spills to disk:
+# with ~120M sample_otu rows it needs about 35GB instead of 76GB.
+_sample_taxonomy_counts = select(
+    [
+        SampleOTU.sample_id,
+        taxonomy_otu.c.taxonomy_id,
+        func.count(SampleOTU.otu_id).label("richness"),
+        func.sum(SampleOTU.count).label("count"),
+        func.count(SampleOTU.count_20k).label("richness_20k"),  # Will be 0 if all null
+        func.sum(SampleOTU.count_20k).label("sum_count_20k"),  # Will be null if all null
+    ],
+    from_obj=SampleOTU.__table__.join(taxonomy_otu, taxonomy_otu.c.otu_id == SampleOTU.otu_id)
+).group_by(SampleOTU.sample_id, taxonomy_otu.c.taxonomy_id).alias('sample_taxonomy_counts')
+
+
 class OTUSampleOTU(SchemaMixin, Base):
     __table__ = create_materialized_view(
         name='otu_sample_otu',
         selectable=select(
             [
-                SampleOTU.sample_id,
-                func.count(SampleOTU.otu_id).label("richness"),
-                func.sum(SampleOTU.count).label("count"),
-                func.count(SampleOTU.count_20k).label("richness_20k"), # Will be 0 if all null
-                func.sum(SampleOTU.count_20k).label("sum_count_20k"), # Will be null if all null
+                _sample_taxonomy_counts.c.sample_id,
+                _sample_taxonomy_counts.c.richness,
+                _sample_taxonomy_counts.c.count,
+                _sample_taxonomy_counts.c.richness_20k,
+                _sample_taxonomy_counts.c.sum_count_20k,
             ] + taxonomy_rank_id_attrs + [
                 Taxonomy.amplicon_id,
                 Taxonomy.traits
             ],
-            from_obj=(
-                SampleOTU.__table__.join(OTU).join(taxonomy_otu).join(Taxonomy)))
-        .group_by(SampleOTU.sample_id)
-        .group_by(*taxonomy_rank_id_attrs)
-        .group_by(Taxonomy.amplicon_id)
-        .group_by(Taxonomy.traits),
+            from_obj=_sample_taxonomy_counts.join(
+                Taxonomy, Taxonomy.id == _sample_taxonomy_counts.c.taxonomy_id))
+        # Store each sample's rows in taxonomy order, so the rows that match a
+        # taxonomy filter are close together on disk. Without this the order
+        # depends on the plan PostgreSQL picks for the refresh, and filtering
+        # by e.g. order or family can read several times as many pages.
+        .order_by(
+            _sample_taxonomy_counts.c.sample_id,
+            *taxonomy_rank_id_attrs,
+            Taxonomy.amplicon_id,
+            Taxonomy.traits),
         metadata=Base.metadata,
         indexes=  _sample_otu_indexes('otu_sample_otu_index_') +   [
             Index('otu_sample_otu_index_sample_id_idx', 'sample_id'),
