@@ -33,7 +33,6 @@ class OtuExportWrapper(BaseTaskWrapper):
         params, errors = param_to_filters(self._query)
         timestamp = make_timestamp()
         only_contextual = 'f'
-        zf = tabular_zip_file_generator(params, only_contextual)
 
         fname = params.filename(timestamp, f"-csv-{self._submission_id}.zip")
         result_path = os.path.join(settings.OTU_EXPORT_PATH, fname)
@@ -43,7 +42,9 @@ class OtuExportWrapper(BaseTaskWrapper):
         with suppress(PermissionError):
             os.makedirs(settings.OTU_EXPORT_PATH, exist_ok=True)
 
-        with closing(zf), open(result_path, 'wb') as fd:
+        # The generator opens its database session as soon as it is made, so
+        # make it here, where closing() will close it whatever happens next
+        with closing(tabular_zip_file_generator(params, only_contextual)) as zf, open(result_path, 'wb') as fd:
             for chunk in zf:
                 fd.write(chunk)
 
