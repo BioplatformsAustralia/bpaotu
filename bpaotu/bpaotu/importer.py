@@ -159,17 +159,19 @@ def check_taxonomies_unique(conn):
     each combination has a single Taxonomy row. Two rows with NULL traits
     count as the same, as they do in a GROUP BY.
     """
-    key_columns = [Taxonomy.__table__.c[name]
+    table = Taxonomy.__table__
+    key_columns = [table.c[name]
                    for name in ['amplicon_id', 'traits'] + taxonomy_key_id_names]
-    duplicated = (select(key_columns)
-                  .group_by(*key_columns)
-                  .having(func.count() > 1)
-                  .alias('duplicated'))
-    count = conn.execute(select([func.count()]).select_from(duplicated)).scalar()
-    if count:
+    duplicated = conn.execute(
+        select([func.min(table.c.id), func.max(table.c.id)])
+        .group_by(*key_columns)
+        .having(func.count() > 1)).fetchall()
+    if duplicated:
+        first_id, last_id = duplicated[0]
         raise DataImportError(
-            f"{count} combinations of taxonomy ranks, amplicon and traits have more "
-            "than one Taxonomy row; OTUSampleOTU needs exactly one of each")
+            "Duplicate Taxonomy rows (same ranks, amplicon and traits): "
+            f"{len(duplicated)} found, e.g. ids {first_id} and {last_id}. "
+            "OTUSampleOTU needs exactly one row for each")
 
 
 class FastaRowsIterator:
@@ -1337,7 +1339,12 @@ class DataImporter:
         # Already checked when the taxonomies were created; check again in case
         # anything has added or changed taxonomies since then
         logger.info("Checking taxonomies are still unique")
-        check_taxonomies_unique(self._session)
+        try:
+            check_taxonomies_unique(self._session)
+        except DataImportError:
+            # Don't leave the session idle in transaction (see below)
+            self._session.rollback()
+            raise
         refresh_materialized_view(self._session, str(OTUSampleOTU.__table__))
         # refresh_materialized_view() doesn't commit. Without this the session
         # stays idle in transaction, holding locks on the view and the tables

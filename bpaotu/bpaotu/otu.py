@@ -1039,11 +1039,10 @@ def _sample_otu_indexes(prefix):
 # Per sample, the OTU counts summed over each taxonomy. This groups by
 # taxonomy_id rather than by the taxonomy's rank, amplicon and traits columns:
 # the importer creates exactly one Taxonomy row per distinct combination of
-# those columns (check_taxonomies_unique() fails the ingest otherwise), so
-# the groups are the same, but the rows sorted to make them
-# are less than half the width. The refresh sorts every (sample, OTU,
-# taxonomy) row and that sort spills to disk, so this more than halves the
-# temp space it needs: about 35GB instead of 76GB with ~120M sample_otu rows.
+# those columns (check_taxonomies_unique() fails the ingest otherwise), so the
+# groups are the same, but the rows sorted to make them are less than half the
+# width. That sort covers every (sample, OTU, taxonomy) row and spills to disk:
+# with ~120M sample_otu rows it needs about 35GB instead of 76GB.
 _sample_taxonomy_counts = select(
     [
         SampleOTU.sample_id,
@@ -1072,7 +1071,16 @@ class OTUSampleOTU(SchemaMixin, Base):
                 Taxonomy.traits
             ],
             from_obj=_sample_taxonomy_counts.join(
-                Taxonomy, Taxonomy.id == _sample_taxonomy_counts.c.taxonomy_id)),
+                Taxonomy, Taxonomy.id == _sample_taxonomy_counts.c.taxonomy_id))
+        # Store each sample's rows in taxonomy order, so the rows that match a
+        # taxonomy filter are close together on disk. Without this the order
+        # depends on the plan PostgreSQL picks for the refresh, and filtering
+        # by e.g. order or family can read several times as many pages.
+        .order_by(
+            _sample_taxonomy_counts.c.sample_id,
+            *taxonomy_rank_id_attrs,
+            Taxonomy.amplicon_id,
+            Taxonomy.traits),
         metadata=Base.metadata,
         indexes=  _sample_otu_indexes('otu_sample_otu_index_') +   [
             Index('otu_sample_otu_index_sample_id_idx', 'sample_id'),
